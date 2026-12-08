@@ -141,6 +141,8 @@ impl Player {
             ("vd-lavc-dr", "no"),
             ("vd-lavc-skiploopfilter", "nonref"),
             ("framedrop", "decoder+vo"),
+            // Nuvio's: a stalled debrid link gives up after 30 s, not 60.
+            ("network-timeout", "30"),
         ]);
         if let Some(ca) = ca.as_deref() {
             mpv_options.push(("tls-ca-file", ca));
