@@ -1624,8 +1624,81 @@ pub(super) const PLAYER_GROUPS: [(usize, &str); 3] = [
     (11, "settings.group.player_controls"),
     (3, "settings.group.player_touch"),
 ];
+pub(super) const TIZEN_SETTINGS: [SettingsRow; 13] = [
+    SettingsRow {
+        label: "Video output",
+        key: "tizenVideoOutput",
+        fixed: &["gl", "plane"],
+    },
+    SettingsRow {
+        label: "mpv draws buffers",
+        key: "tizenGlBuffer",
+        fixed: &["ref", "copy", "scale"],
+    },
+    SettingsRow {
+        label: "Renderer",
+        key: "tizenRenderer",
+        fixed: &["gpu", "gpu-next"],
+    },
+    SettingsRow {
+        label: "Dolby Vision as HDR10+",
+        key: "tizenHdr10Plus",
+        fixed: &[],
+    },
+    SettingsRow {
+        label: "Hi10P deblocking",
+        key: "tizenHi10Deblock",
+        fixed: &[],
+    },
+    SettingsRow {
+        label: "mpv memory cache",
+        key: "tizenCache",
+        fixed: &["small", "medium", "large"],
+    },
+    SettingsRow {
+        label: "Audio output",
+        key: "tizenAudio",
+        fixed: &["surround", "stereo"],
+    },
+    SettingsRow {
+        label: "Subtitle render",
+        key: "tizenSubtitleRender",
+        fixed: &["optimized", "full"],
+    },
+    SettingsRow {
+        label: "ASS rendering",
+        key: "tizenAssMode",
+        fixed: &["performance", "ultra", "off"],
+    },
+    SettingsRow {
+        label: "Log on local network",
+        key: "tizenLanLog",
+        fixed: &[],
+    },
+    SettingsRow {
+        label: "Serialize TV decoder",
+        key: "tizenEsplusSerial",
+        fixed: &[],
+    },
+    SettingsRow {
+        label: "Decoder layout check",
+        key: "tizenSizeCheck",
+        fixed: &[],
+    },
+    SettingsRow {
+        label: "Decoded frame probe",
+        key: "tizenDecodedProbe",
+        fixed: &["off", "picture", "frames"],
+    },
+];
+pub(super) const TIZEN_GROUPS: [(usize, &str); 4] = [
+    (6, "settings.group.tizen_video"),
+    (1, "settings.group.tizen_audio"),
+    (2, "settings.group.tizen_subtitles"),
+    (4, "settings.group.tizen_diagnostics"),
+];
 pub(super) const EMPTY_SETTINGS: [SettingsRow; 0] = [];
-pub const SETTINGS_SECTIONS: [SettingsSection; 29] = [
+pub const SETTINGS_SECTIONS: [SettingsSection; 30] = [
     SettingsSection {
         title: "Account",
         category: "Account",
@@ -1709,6 +1782,13 @@ pub const SETTINGS_SECTIONS: [SettingsSection; 29] = [
         description: "Overlay, controls and gestures while watching",
         rows: &PLAYER_SETTINGS,
         groups: &PLAYER_GROUPS,
+    },
+    SettingsSection {
+        title: "Tizen",
+        category: "Playback",
+        description: "mpv on the TV's own decoder, audio and logs",
+        rows: &TIZEN_SETTINGS,
+        groups: &TIZEN_GROUPS,
     },
     SettingsSection {
         title: "Previews",

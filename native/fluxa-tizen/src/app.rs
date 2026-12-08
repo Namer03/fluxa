@@ -68,8 +68,10 @@ fn start(app: App) -> Result<Tv, String> {
     let data = unsafe { ffi::owned((app.app_get_data_path)()) }
         .map(PathBuf::from)
         .ok_or("no data directory")?;
-    redirect_stderr(&data.join("fluxa.log"));
-    apply_mpv_env(&data.join("mpv").join("tizen-env"));
+    redirect_output(&crate::lanlog::rotate(&data));
+    fluxa_host::set_logger(log_line);
+    crate::lanlog::start(&data);
+    apply_mpv_env(option_env!("FLUXA_TIZEN_ENV").unwrap_or(""), None);
     unsafe { libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr()) };
     prepare_mpv_config(&data.join("mpv"));
     let host = FluxaHost::new(1.0, Some(data.join("artwork-cache")));
@@ -78,6 +80,7 @@ fn start(app: App) -> Result<Tv, String> {
     host.set_video_backend(Box::new(TizenVideo::new(
         window,
         [width as u32, height as u32],
+        data.join("mpv").join("tizen-env"),
     )));
     host.start_session(data)?;
     let native = unsafe { NativeSurface::new(BACKENDS, move || target(display, surface)) };
@@ -91,20 +94,33 @@ fn start(app: App) -> Result<Tv, String> {
     Ok(Tv { app, host })
 }
 
-fn redirect_stderr(path: &Path) {
+/// stdout and stderr (Fluxa, mpv through `log_line`, C libraries) into this
+/// session's log, which the log server serves as "Everything".
+fn redirect_output(path: &Path) {
     if let Ok(file) = std::fs::File::create(path) {
-        unsafe { libc::dup2(file.as_raw_fd(), 2) };
+        unsafe {
+            libc::dup2(file.as_raw_fd(), 1);
+            libc::dup2(file.as_raw_fd(), 2);
+        }
     }
 }
 
-/// mpv's Tizen switches are environment variables, read per video
-/// (MPV_ESPLUS_VIDEO=gl: mpv draws the TV decoder's frames itself instead of
-/// the hardware plane; MPV_RENDER_RENDERER=gpu: skip gpu-next). Defaults come
-/// from FLUXA_TIZEN_ENV at build time ("K=V;K=V"); `<data>/mpv/tizen-env`
-/// (one K=V per line, # comments) overrides them without a rebuild.
-fn apply_mpv_env(file: &Path) {
-    let built = option_env!("FLUXA_TIZEN_ENV").unwrap_or("");
-    let local = std::fs::read_to_string(file).unwrap_or_default();
+/// Fluxa's host and mpv messages, with the seconds since the app started.
+fn log_line(message: &str) {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let since = START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64();
+    eprintln!("[{since:9.3}] {message}");
+}
+
+/// mpv's Tizen switches are environment variables, read per video. The
+/// Settings > Tizen page sets them when a video opens (video.rs); before that,
+/// FLUXA_TIZEN_ENV from the build ("K=V;K=V"). `<data>/mpv/tizen-env` (one K=V
+/// per line, # comments) is applied after the settings at each open, to try a
+/// switch without a rebuild.
+pub(crate) fn apply_mpv_env(built: &str, file: Option<&Path>) {
+    let local = file
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .unwrap_or_default();
     let pairs = built
         .split(';')
         .chain(local.lines())

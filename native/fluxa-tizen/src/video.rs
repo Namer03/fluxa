@@ -1,6 +1,9 @@
+use std::path::{Path, PathBuf};
+
 use fluxa_host::mpv::{self, Chapters};
 use fluxa_host::{PlaybackStats, VideoBackend, VideoCommand, VideoStatus, VideoTrack};
 use fluxa_mpv::{MpvClientHandle, MpvRenderState, PlayerEvent};
+use serde_json::Value;
 use glow::HasContext;
 use wgpu::hal::api::Gles;
 
@@ -48,21 +51,41 @@ impl Player {
         window: usize,
         size: [u32; 2],
         url: &str,
+        options: &TizenOptions,
+        env_file: &Path,
     ) -> Result<Self, String> {
         glcompat::load()?;
+        options.apply_env(env_file);
         let window = window.to_string();
+        let (ahead, behind) = options.cache_bytes();
         let (mut client, mut render) = MpvClientHandle::new_embedded(&[
             ("wid", &window),
             ("ao", "esplus"),
             ("hwdec", "no"),
-            ("audio-channels", "stereo"),
+            // Surround: mpv's default (auto-safe); ao_esplus allows
+            // multichannel itself when MPV_ESPLUS_AUDIO=surround.
+            ("audio-channels", if options.surround() { "auto-safe" } else { "stereo" }),
             ("vd-queue-enable", "yes"),
             ("vd-queue-max-secs", "2"),
             ("gapless-audio", "no"),
-            ("hr-seek", "no"),
+            // mpv draws: keyframe seeks only. The TV hands pictures back once
+            // it is ready, which needs mpv's audio, which waits for a picture
+            // at or after the seek point: mpv's stand-in picture is at the
+            // keyframe (Nuvio, S95C).
+            ("hr-seek", if options.mpv_draws() { "no" } else { "default" }),
             ("sub-font-provider", "none"),
             ("cache-secs", "20"),
-            ("demuxer-max-bytes", "48MiB"),
+            ("demuxer-max-bytes", ahead),
+            ("demuxer-max-back-bytes", behind),
+            // mpv's own decoder (Hi10P, a video the TV refuses), from Nuvio's
+            // S95C tests: 4 frame threads (6 pushed free memory down and the
+            // kernel spent cores reclaiming); no direct rendering (Hi10P hung
+            // on its first picture); no deblocking on non-reference pictures
+            // and late pictures dropped in the decoder.
+            ("vd-lavc-threads", "4"),
+            ("vd-lavc-dr", "no"),
+            ("vd-lavc-skiploopfilter", "nonref"),
+            ("framedrop", "decoder+vo"),
         ])?;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("mpv overlay"),
@@ -156,18 +179,158 @@ impl Player {
     }
 }
 
+/// Settings > Tizen (keys `tizen*` in the settings manifest), read when a
+/// video opens. mpv's Tizen switches are environment variables read per open
+/// (tizen_esplus.c, ao_esplus.c, sd_ass.c, vo_libmpv.c); SIZECHECK only at the
+/// first esplus load of the process.
+#[derive(Clone, Debug)]
+struct TizenOptions {
+    video_output: String,
+    gl_buffer: String,
+    renderer: String,
+    hdr10_plus: bool,
+    hi10_deblock: bool,
+    cache: String,
+    audio: String,
+    subtitle_render: String,
+    ass_mode: String,
+    lan_log: bool,
+    esplus_serial: bool,
+    size_check: bool,
+    decoded_probe: String,
+}
+
+impl Default for TizenOptions {
+    fn default() -> Self {
+        Self::from_settings(&Value::Null)
+    }
+}
+
+impl TizenOptions {
+    fn from_settings(settings: &Value) -> Self {
+        let text = |key: &str, choices: &[&str]| {
+            settings
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|value| choices.contains(value))
+                .unwrap_or(choices[0])
+                .to_owned()
+        };
+        let flag = |key: &str, default: bool| {
+            settings
+                .get(key)
+                .and_then(Value::as_bool)
+                .unwrap_or(default)
+        };
+        Self {
+            video_output: text("tizenVideoOutput", &["gl", "plane"]),
+            gl_buffer: text("tizenGlBuffer", &["ref", "copy", "scale"]),
+            renderer: text("tizenRenderer", &["gpu", "gpu-next"]),
+            hdr10_plus: flag("tizenHdr10Plus", false),
+            hi10_deblock: flag("tizenHi10Deblock", false),
+            cache: text("tizenCache", &["small", "medium", "large"]),
+            audio: text("tizenAudio", &["surround", "stereo"]),
+            subtitle_render: text("tizenSubtitleRender", &["optimized", "full"]),
+            ass_mode: text("tizenAssMode", &["performance", "ultra", "off"]),
+            lan_log: flag("tizenLanLog", true),
+            esplus_serial: flag("tizenEsplusSerial", false),
+            size_check: flag("tizenSizeCheck", false),
+            decoded_probe: text("tizenDecodedProbe", &["off", "picture", "frames"]),
+        }
+    }
+
+    fn mpv_draws(&self) -> bool {
+        self.video_output == "gl"
+    }
+
+    fn surround(&self) -> bool {
+        self.audio == "surround"
+    }
+
+    fn cache_bytes(&self) -> (&'static str, &'static str) {
+        match self.cache.as_str() {
+            "medium" => ("64MiB", "16MiB"),
+            "large" => ("150MiB", "50MiB"),
+            _ => ("32MiB", "8MiB"),
+        }
+    }
+
+    fn apply_env(&self, env_file: &Path) {
+        let on = |value: bool| if value { "1" } else { "0" };
+        let mut pairs = vec![
+            ("MPV_ESPLUS_VIDEO", self.video_output.as_str()),
+            ("MPV_ESPLUS_GLBUF", self.gl_buffer.as_str()),
+            ("MPV_ESPLUS_HDR10PLUS", on(self.hdr10_plus)),
+            ("MPV_NV_HI10_NODEBLOCK", on(!self.hi10_deblock)),
+            ("MPV_ESPLUS_AUDIO", self.audio.as_str()),
+            ("MPV_NV_ASS_SPLIT", on(self.subtitle_render == "optimized")),
+            (
+                "LIBASS_EXPERIMENTAL_EDGES",
+                match self.ass_mode.as_str() {
+                    "ultra" => "2",
+                    "off" => "0",
+                    _ => "1",
+                },
+            ),
+            // KhooLy's original: the plane is bound on mpv's thread.
+            ("MPV_ESPLUS_BIND", "mpv"),
+            ("MPV_ESPLUS_SERIAL", on(self.esplus_serial)),
+            ("MPV_ESPLUS_SIZECHECK", on(self.size_check)),
+            (
+                "MPV_ESPLUS_DECODED",
+                match self.decoded_probe.as_str() {
+                    "picture" => "1",
+                    "frames" => "2",
+                    _ => "0",
+                },
+            ),
+        ];
+        if self.renderer == "gpu" {
+            pairs.push(("MPV_RENDER_RENDERER", "gpu"));
+        } else {
+            unsafe { std::env::remove_var("MPV_RENDER_RENDERER") };
+        }
+        unsafe { std::env::remove_var("MPV_ESPLUS_RUNNER") };
+        for (key, value) in &pairs {
+            unsafe { std::env::set_var(key, value) };
+        }
+        eprintln!(
+            "fluxa: tizen settings: video {} buffers {} renderer {} hdr10+ {} hi10p-deblock {} \
+             cache {} audio {} subtitles {} ass {} serial {} sizecheck {} probe {} lan-log {}",
+            self.video_output,
+            self.gl_buffer,
+            self.renderer,
+            self.hdr10_plus,
+            self.hi10_deblock,
+            self.cache,
+            self.audio,
+            self.subtitle_render,
+            self.ass_mode,
+            self.esplus_serial,
+            self.size_check,
+            self.decoded_probe,
+            self.lan_log,
+        );
+        crate::app::apply_mpv_env("", Some(env_file));
+    }
+}
+
 pub struct TizenVideo {
     window: usize,
     size: [u32; 2],
+    env_file: PathBuf,
+    options: TizenOptions,
     player: Option<Player>,
     error: Option<String>,
 }
 
 impl TizenVideo {
-    pub fn new(window: usize, size: [u32; 2]) -> Self {
+    pub fn new(window: usize, size: [u32; 2], env_file: PathBuf) -> Self {
         Self {
             window,
             size,
+            env_file,
+            options: TizenOptions::default(),
             player: None,
             error: None,
         }
@@ -190,10 +353,22 @@ impl VideoBackend for TizenVideo {
     fn load(&mut self, _instance: &wgpu::Instance, device: &wgpu::Device, url: &str) {
         self.close();
         self.error = None;
-        match Player::open(device, self.window, self.size, url) {
+        match Player::open(
+            device,
+            self.window,
+            self.size,
+            url,
+            &self.options,
+            &self.env_file,
+        ) {
             Ok(player) => self.player = Some(player),
             Err(error) => self.fail(error),
         }
+    }
+
+    fn configure(&mut self, settings: &Value) {
+        self.options = TizenOptions::from_settings(settings);
+        crate::lanlog::set_enabled(self.options.lan_log);
     }
 
     fn previews(&self) -> bool {

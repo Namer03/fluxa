@@ -2317,6 +2317,97 @@
       "default": "",
       "scope": "profile",
       "category": "account"
+    },
+    {
+      "key": "tizenVideoOutput",
+      "type": "string",
+      "default": "gl",
+      "scope": "profile",
+      "category": "system"
+    },
+    {
+      "key": "tizenGlBuffer",
+      "type": "string",
+      "default": "ref",
+      "scope": "profile",
+      "category": "system"
+    },
+    {
+      "key": "tizenRenderer",
+      "type": "string",
+      "default": "gpu",
+      "scope": "profile",
+      "category": "system"
+    },
+    {
+      "key": "tizenHdr10Plus",
+      "type": "boolean",
+      "default": false,
+      "scope": "profile",
+      "category": "system"
+    },
+    {
+      "key": "tizenHi10Deblock",
+      "type": "boolean",
+      "default": false,
+      "scope": "profile",
+      "category": "system"
+    },
+    {
+      "key": "tizenCache",
+      "type": "string",
+      "default": "small",
+      "scope": "profile",
+      "category": "system"
+    },
+    {
+      "key": "tizenAudio",
+      "type": "string",
+      "default": "surround",
+      "scope": "profile",
+      "category": "system"
+    },
+    {
+      "key": "tizenSubtitleRender",
+      "type": "string",
+      "default": "optimized",
+      "scope": "profile",
+      "category": "system"
+    },
+    {
+      "key": "tizenAssMode",
+      "type": "string",
+      "default": "performance",
+      "scope": "profile",
+      "category": "system"
+    },
+    {
+      "key": "tizenLanLog",
+      "type": "boolean",
+      "default": true,
+      "scope": "profile",
+      "category": "system"
+    },
+    {
+      "key": "tizenEsplusSerial",
+      "type": "boolean",
+      "default": false,
+      "scope": "profile",
+      "category": "system"
+    },
+    {
+      "key": "tizenSizeCheck",
+      "type": "boolean",
+      "default": false,
+      "scope": "profile",
+      "category": "system"
+    },
+    {
+      "key": "tizenDecodedProbe",
+      "type": "string",
+      "default": "off",
+      "scope": "profile",
+      "category": "system"
     }
   ]
 }

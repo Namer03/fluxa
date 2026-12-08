@@ -138,6 +138,7 @@ pub(super) fn row_applies(key: &str, viewport: Viewport) -> bool {
 pub fn section_applies(title: &str, viewport: Viewport) -> bool {
     match title {
         "Shortcuts" => !(viewport.is_compact() || viewport.is_tv()),
+        "Tizen" => viewport.platform == UiPlatform::Tizen,
         _ => true,
     }
 }
@@ -379,6 +380,9 @@ pub fn subtitle_style_rows(language: &str) -> Vec<(&'static str, String, &'stati
 }
 
 pub fn option_label(key: &str, value: &str, language: &str) -> String {
+    if let Some(label) = tizen_option_label(key, value) {
+        return label.to_owned();
+    }
     let named = match (key, value) {
         (_, "off") => Some("settings.off"),
         ("themeId", _) => match fluxa_theme::user::pack_name(value) {
@@ -456,6 +460,33 @@ pub fn option_label(key: &str, value: &str, language: &str) -> String {
         "playerBufferCacheMb" => format!("{value} MB"),
         _ => localized_or(&format!("settings.option.{value}"), value, language),
     }
+}
+
+/// Values of the Tizen page (English only, like Nuvio's).
+fn tizen_option_label(key: &str, value: &str) -> Option<&'static str> {
+    Some(match (key, value) {
+        ("tizenVideoOutput", "gl") => "mpv draws",
+        ("tizenVideoOutput", "plane") => "TV video plane",
+        ("tizenGlBuffer", "ref") => "TV's own buffers",
+        ("tizenGlBuffer", "copy") => "TV copies",
+        ("tizenGlBuffer", "scale") => "TV scales to 1080p",
+        ("tizenRenderer", "gpu") => "gpu",
+        ("tizenRenderer", "gpu-next") => "gpu-next",
+        ("tizenCache", "small") => "Small",
+        ("tizenCache", "medium") => "Medium",
+        ("tizenCache", "large") => "Large",
+        ("tizenAudio", "surround") => "Surround (lossless)",
+        ("tizenAudio", "stereo") => "Stereo",
+        ("tizenSubtitleRender", "optimized") => "Optimized",
+        ("tizenSubtitleRender", "full") => "Full",
+        ("tizenAssMode", "performance") => "Performance",
+        ("tizenAssMode", "ultra") => "Ultra",
+        ("tizenAssMode", "off") => "Off",
+        ("tizenDecodedProbe", "off") => "Off",
+        ("tizenDecodedProbe", "picture") => "Frames + picture",
+        ("tizenDecodedProbe", "frames") => "Frames, no picture",
+        _ => return None,
+    })
 }
 
 pub fn settings_row_label(setting: &SettingsRow, language: &str) -> String {

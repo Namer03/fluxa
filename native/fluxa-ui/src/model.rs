@@ -42,6 +42,7 @@ pub enum UiPlatform {
     Linux,
     Web,
     Webos,
+    Tizen,
 }
 
 impl UiPlatform {
@@ -55,6 +56,7 @@ impl UiPlatform {
             "linux" => Self::Linux,
             "web" => Self::Web,
             "webos" => Self::Webos,
+            "tizen" => Self::Tizen,
             _ => return None,
         })
     }
