@@ -67,7 +67,7 @@ impl MpvClientHandle {
                 client.set_option("cache-secs", "10")?;
                 client.set_option("demuxer-max-bytes", "32MiB")?;
                 client.set_option("demuxer-readahead-secs", "5")?;
-                client.set_option("ytdl", "no")?;
+                let _ = client.set_option("ytdl", "no");
             } else {
                 // Thumbnail seeks favor responsiveness over exact frame accuracy.
                 // These are the same low-cost defaults used by ThumbFast's helper.
@@ -92,21 +92,11 @@ impl MpvClientHandle {
                 Some(dir) => {
                     client.set_option("config-dir", &dir.to_string_lossy())?;
                     client.set_option("config", "yes")?;
-                    // Only in builds with a script engine (lua/javascript/
-                    // cplugins); the Tizen libmpv has none.
-                    if let Err(error) = client.set_option("load-scripts", "yes") {
-                        log::warn!(
-                            "set_option(load-scripts, yes) failed (mpv build without scripting?): {error}"
-                        );
-                    }
                 }
                 None => client.set_option("config", "no")?,
             }
-            if disable_ytdl {
-                // `ytdl` exists only with lua.
-                if let Err(error) = client.set_option("ytdl", "no") {
-                    log::warn!("set_option(ytdl, no) failed (mpv build without lua?): {error}");
-                }
+            if disable_ytdl && let Err(error) = client.set_option("ytdl", "no") {
+                log::warn!("set_option(ytdl, no) failed (mpv build without lua?): {error}");
             }
             if let Some((layer, shaders)) = apple_layer {
                 client.set_option("vo", "apple_native")?;

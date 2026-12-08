@@ -353,11 +353,22 @@ pub(super) fn rebuild_ui_from_layout(
         .or(hint.map(|(_, node, input)| (node, input)))
         .filter(|(node, input)| *input || !crate::skins::is_field(*node))
         .map(|(node, _)| node);
-    let retained_focus = targets
+    let returning = state.built_route.replace(route) != Some(route);
+    let left = state
+        .left_focus
         .iter()
-        .any(|(id, _)| Some(*id) == previous_focus)
-        .then_some(previous_focus)
-        .flatten();
+        .find(|(left, _)| returning && *left == route)
+        .filter(|_| {
+            matches!(
+                route,
+                Route::Home | Route::Library | Route::Discover | Route::Folder
+            )
+        })
+        .map(|(_, node)| *node);
+    let retained_focus = [left, previous_focus]
+        .into_iter()
+        .flatten()
+        .find(|node| targets.iter().any(|(id, _)| id == node));
     let first_target = targets
         .iter()
         .map(|(id, _)| *id)
@@ -473,12 +484,35 @@ pub(super) fn rebuild_ui_from_layout(
         _ if state.home.item_id.is_some() => fluxa_ui::NODE_PLAY,
         _ => fluxa_ui::NODE_HOME,
     };
-    let fallback = if ui.node(fallback).is_some() {
-        fallback
-    } else {
-        first_target.unwrap_or(fallback)
+    let find = |wanted: &dyn Fn(u64) -> bool| {
+        layout
+            .focusable
+            .iter()
+            .map(|(id, _)| *id)
+            .find(|id| ui.node(*id).is_some() && wanted(crate::skins::canonical(*id)))
     };
-    ui.set_focus(Some(retained_focus.unwrap_or(fallback)));
+    let preferred = if route == Route::Player {
+        let sources = fluxa_ui::NODE_PLAYER_SOURCE_BASE..fluxa_ui::NODE_PLAYER_SOURCE_BASE + 1000;
+        find(&|node| sources.contains(&node))
+            .or_else(|| find(&|node| node == fluxa_ui::NODE_PLAYER_CHANGE_SOURCE))
+    } else if route == Route::Profiles {
+        layout.focusable.iter().map(|(id, _)| *id).find(|id| {
+            ui.node(*id).is_some()
+                && matches!(
+                    crate::skins::local_for_node(*id),
+                    Some(crate::skins::Local::Profiles(op, _)) if op == "select" || op == "add"
+                )
+        })
+    } else {
+        find(&|node| node == fallback)
+    };
+    let untouched = state.auto_focus.is_some() && state.auto_focus == previous_focus;
+    let kept = retained_focus.filter(|_| !untouched || preferred.is_none());
+    let focus = kept.or(preferred).or(first_target).unwrap_or(fallback);
+    if kept.is_none() {
+        state.auto_focus = Some(focus);
+    }
+    ui.set_focus(Some(focus));
     state.ui = ui;
 }
 
@@ -506,8 +540,12 @@ pub(super) fn ensure_focused_visible(state: &mut RendererState) {
     let Some(node) = state.ui.node(focused) else {
         return;
     };
-    let is_navigation =
-        fluxa_ui::is_navigation_node(focused) && focused != fluxa_ui::NODE_UPDATE_OPEN;
+    let is_navigation = fluxa_ui::is_navigation_node(focused)
+        && focused != fluxa_ui::NODE_UPDATE_OPEN
+        || matches!(
+            crate::skins::action_for_node(focused),
+            Some(NativeAction::Navigate { .. })
+        );
     if is_navigation {
         if state.route == Route::Home && state.home.form_factor == UiFormFactorJson::Tv {
             state.scroll_reset(ScrollKey::Screen(Route::Home));
@@ -521,12 +559,14 @@ pub(super) fn ensure_focused_visible(state: &mut RendererState) {
     )
     .with_platform(state.home.platform)
     .with_safe_bottom(state.safe_bottom);
-    if focused == fluxa_ui::NODE_DETAIL_BACK && state.route == Route::Detail {
+    if crate::skins::canonical(focused) == fluxa_ui::NODE_DETAIL_BACK
+        && state.route == Route::Detail
+    {
         state.scroll_reset(ScrollKey::Screen(active_route(state)));
         return;
     }
-    let top_inset = if viewport.is_tv() && matches!(state.route, Route::Home | Route::Detail) {
-        fluxa_ui::nav_bar_bottom() + 12.0
+    let top_inset = if viewport.is_tv() {
+        fluxa_ui::nav_band() + 12.0
     } else {
         12.0
     };

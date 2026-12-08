@@ -74,11 +74,29 @@
         {
           "type": "row",
           "tag": "footer",
-          "when": "!profiles.empty",
           "children": [
             {
               "type": "row",
               "tag": "button",
+              "when": "profiles.canSignIn",
+              "children": [
+                {
+                  "type": "text",
+                  "tag": "span",
+                  "text": "{profiles.signInLabel}"
+                }
+              ],
+              "action": {
+                "name": "profiles",
+                "args": {
+                  "op": "sign_in"
+                }
+              }
+            },
+            {
+              "type": "row",
+              "tag": "button",
+              "when": "!profiles.empty",
               "children": [
                 {
                   "type": "text",
@@ -171,11 +189,29 @@
         {
           "type": "row",
           "tag": "footer",
-          "when": "!profiles.empty",
           "children": [
             {
               "type": "row",
               "tag": "button",
+              "when": "profiles.canSignIn",
+              "children": [
+                {
+                  "type": "text",
+                  "tag": "span",
+                  "text": "{profiles.signInLabel}"
+                }
+              ],
+              "action": {
+                "name": "profiles",
+                "args": {
+                  "op": "sign_in"
+                }
+              }
+            },
+            {
+              "type": "row",
+              "tag": "button",
+              "when": "!profiles.empty",
               "children": [
                 {
                   "type": "text",
@@ -919,6 +955,9 @@
         {
           "type": "column",
           "class": "menu-scrim fill-space",
+          "props": {
+            "modal": true
+          },
           "action": {
             "name": "profiles",
             "args": {
@@ -1032,6 +1071,9 @@
         {
           "type": "column",
           "class": "menu-scrim fill-space",
+          "props": {
+            "modal": true
+          },
           "action": {
             "name": "profiles",
             "args": {

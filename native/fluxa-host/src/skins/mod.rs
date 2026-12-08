@@ -34,8 +34,9 @@ pub use self::install::{activate, install};
 pub(crate) use self::install::{install_from, set_scripts, use_skin};
 use self::nodes::*;
 pub(crate) use self::nodes::{
-    Local, action_for_node, detail_node, edit_field, field_text, field_value, fill_for_node,
-    is_field, item_for_node, local_for_node, remember, remember_more, set_field, take_field,
+    Local, action_for_node, canonical, detail_node, edit_field, field_text, field_value,
+    fill_for_node, is_field, item_for_node, local_for_node, remember, remember_more, set_field,
+    take_field,
 };
 use self::theme::*;
 pub(crate) use self::theme::{clear_custom_css, load};
@@ -196,7 +197,9 @@ pub(crate) fn native_action(action: &ResolvedAction) -> Option<NativeAction> {
             json!({"type": "play", "id": text(action, "id")?, "itemType": text(action, "type")?})
         }
         "open_detail" => {
-            json!({"type": "detail", "id": text(action, "id")?, "itemType": text(action, "type")?})
+            let id = text(action, "id")?;
+            let preview = fluxa_ui::card_raw(&id);
+            json!({"type": "detail", "id": id, "itemType": text(action, "type")?, "preview": preview})
         }
         "navigate" => json!({"type": "navigate", "destination": text(action, "screen")?}),
         "back" => json!({"type": "back"}),

@@ -483,6 +483,7 @@ pub(super) fn pointer_event(state: &mut RendererState, phase: PointerPhase, posi
     match phase {
         PointerPhase::Down => {
             state.keyboard_focus_visible = false;
+            state.auto_focus = None;
             state.touch_down_at = Some(Instant::now());
             state.field_touch = input_node_at(state, position) || state.access.field.is_some();
             if state.field_touch {
@@ -608,6 +609,12 @@ pub(super) fn key_down(state: &mut RendererState, input: KeyInput) {
         return;
     }
     rebuild_current_ui(state);
+    state.auto_focus = None;
+    if let Some(node) = state.ui.focused() {
+        let route = active_route(state);
+        state.left_focus.retain(|(left, _)| *left != route);
+        state.left_focus.push((route, node));
+    }
     if matches!(input, KeyInput::Backspace)
         && let Some(node) = state.ui.focused()
         && edit_text(state, node, |text| {
@@ -638,13 +645,11 @@ pub(super) fn key_down(state: &mut RendererState, input: KeyInput) {
     }
     if up
         && state.route == Route::Detail
-        && previous
-            .is_some_and(|id| id != fluxa_ui::NODE_DETAIL_BACK && !fluxa_ui::is_navigation_node(id))
-        && let Some(action) = state.ui.move_up_where(|id| {
-            id != fluxa_ui::NODE_DETAIL_BACK && !fluxa_ui::is_navigation_node(id)
-        })
+        && previous.is_some_and(detail_content)
+        && let Some(action) = state.ui.move_up_where(detail_content)
     {
         remember_actions(state, vec![action]);
+        focus_current_season(state, previous);
         ensure_focused_visible(state);
         return;
     }
@@ -659,8 +664,40 @@ pub(super) fn key_down(state: &mut RendererState, input: KeyInput) {
     remember_actions(state, actions);
     if vertical {
         focus_row_start(state, previous);
+        focus_current_season(state, previous);
     }
     ensure_focused_visible(state);
+}
+
+fn detail_content(node: u64) -> bool {
+    let node = crate::skins::canonical(node);
+    node != fluxa_ui::NODE_DETAIL_BACK && !fluxa_ui::is_navigation_node(node)
+}
+
+fn focus_current_season(state: &mut RendererState, previous: Option<u64>) {
+    if state.route != Route::Detail {
+        return;
+    }
+    let season = |node: u64| match crate::skins::local_for_node(node)? {
+        crate::skins::Local::Choose(key, value) if key == "detail:season" => {
+            value.parse::<i64>().ok()
+        }
+        _ => None,
+    };
+    if previous.and_then(season).is_some() || state.ui.focused().and_then(season).is_none() {
+        return;
+    }
+    let current = state.detail.current_season();
+    let root = state.ui.root();
+    let chip = state.ui.node(root).and_then(|root| {
+        root.children
+            .iter()
+            .copied()
+            .find(|node| season(*node) == Some(current))
+    });
+    if let Some(action) = chip.and_then(|chip| state.ui.set_focus(Some(chip))) {
+        remember_actions(state, vec![action]);
+    }
 }
 
 fn focus_row_start(state: &mut RendererState, previous: Option<u64>) {
