@@ -22,6 +22,7 @@ type EglGet = unsafe extern "C" fn() -> *mut c_void;
 type EglGetSurface = unsafe extern "C" fn(i32) -> *mut c_void;
 type EglGetError = unsafe extern "C" fn() -> i32;
 type EglQueryContext = unsafe extern "C" fn(*mut c_void, *mut c_void, i32, *mut i32) -> u32;
+type EglQueryString = unsafe extern "C" fn(*mut c_void, i32) -> *const c_char;
 
 struct Gl {
     egl: EglGetProcAddress,
@@ -31,6 +32,12 @@ struct Gl {
     get_error: EglGetError,
     query_context: EglQueryContext,
     gles: libloading::Library,
+    /// EGL_KHR_client_get_all_proc_addresses: eglGetProcAddress returns every
+    /// function, core ones included, and its address is the one that works
+    /// in the context wgpu made (wgpu loads its own GL functions that way).
+    /// On the Tizen 9 S95C the GLESv2 library's own export of glGetString
+    /// crashes on its first call in that context.
+    egl_all: bool,
 }
 
 static GL: OnceLock<Gl> = OnceLock::new();
@@ -68,6 +75,19 @@ pub fn load() -> Result<(), String> {
         }
     }
     let gles = gles.ok_or_else(|| format!("no GLES library ({})", errors.join("; ")))?;
+    let query_string: EglQueryString = symbol(&egl, b"eglQueryString")?;
+    const EGL_EXTENSIONS: i32 = 0x3055;
+    let client = unsafe { query_string(std::ptr::null_mut(), EGL_EXTENSIONS) };
+    let client = if client.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(client) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    let egl_all = client
+        .split_ascii_whitespace()
+        .any(|ext| ext == "EGL_KHR_client_get_all_proc_addresses");
     let loaded = Gl {
         egl: symbol(&egl, b"eglGetProcAddress")?,
         current_context: symbol(&egl, b"eglGetCurrentContext")?,
@@ -76,7 +96,22 @@ pub fn load() -> Result<(), String> {
         get_error: symbol(&egl, b"eglGetError")?,
         query_context: symbol(&egl, b"eglQueryContext")?,
         gles,
+        egl_all,
     };
+    eprintln!(
+        "fluxa-gl: GL names through {}",
+        if egl_all {
+            "eglGetProcAddress (EGL_KHR_client_get_all_proc_addresses), library export as fallback"
+        } else {
+            "the GLES library's exports, eglGetProcAddress only for extensions"
+        }
+    );
+    {
+        let lib = unsafe { loaded.gles.get::<*mut c_void>(b"glGetString") }
+            .map_or(std::ptr::null_mut(), |symbol| *symbol);
+        let egl_address = unsafe { (loaded.egl)(c"glGetString".as_ptr()) };
+        eprintln!("fluxa-gl: glGetString egl {egl_address:?} lib {lib:?}");
+    }
     std::mem::forget(egl);
     let _ = GL.set(loaded);
     Ok(())
@@ -88,13 +123,27 @@ fn is_extension(name: &[u8]) -> bool {
         .any(|vendor| name.ends_with(vendor.as_bytes()))
 }
 
-/// A core name only from the GLES library's own exports; an extension name
-/// from there or from eglGetProcAddress. eglGetProcAddress may return a
-/// non-NULL stub for a core function the driver does not implement (old
-/// Tizen drivers report a GLES version without exporting all of it), and mpv
-/// calls whatever it gets: KhooLy saw mpv die inside ra_init_gl. A missing
-/// core function stays NULL, which mpv checks for.
+/// With EGL_KHR_client_get_all_proc_addresses (Tizen 9): eglGetProcAddress
+/// first, as wgpu does, and the library export only when it returns NULL.
+///
+/// Without it (older drivers): a core name only from the GLES library's own
+/// exports, and an extension name from there or from eglGetProcAddress.
+/// There eglGetProcAddress may return a non-NULL stub for a core function the
+/// driver does not implement, and mpv calls whatever it gets (KhooLy saw mpv
+/// die inside ra_init_gl). A missing core function stays NULL, which mpv
+/// checks for.
 fn lookup(gl: &Gl, name: &[u8]) -> (*mut c_void, &'static str) {
+    if gl.egl_all {
+        if let Ok(c_name) = CString::new(name) {
+            let address = unsafe { (gl.egl)(c_name.as_ptr()) };
+            if !address.is_null() {
+                return (address, "egl");
+            }
+        }
+        let exported = unsafe { gl.gles.get::<*mut c_void>(name) }
+            .map_or(std::ptr::null_mut(), |symbol| *symbol);
+        return (exported, "lib");
+    }
     let exported =
         unsafe { gl.gles.get::<*mut c_void>(name) }.map_or(std::ptr::null_mut(), |symbol| *symbol);
     if !exported.is_null() {
