@@ -39,39 +39,71 @@ fn target(display: usize, surface: usize) -> Result<wgpu::SurfaceTargetUnsafe, S
     })
 }
 
+/// Startup steps, so a launch that stops somewhere shows where in the log.
+fn step(message: &str) {
+    log_line(&format!("[start] {message}"));
+}
+
 fn start(app: App) -> Result<Tv, String> {
+    let data = unsafe { ffi::owned((app.app_get_data_path)()) }
+        .map(PathBuf::from)
+        .ok_or("no data directory")?;
+    step(&format!("data {}", data.display()));
+    if BOOT_DATA.get() != Some(&data) {
+        // Not where the launcher guessed: log there from now on.
+        boot_log(&data);
+    }
+    apply_mpv_env(
+        option_env!("FLUXA_TIZEN_ENV").unwrap_or(""),
+        Some(&data.join("mpv").join("tizen-env")),
+    );
+
     let wl = Wl2::load()?;
     let ecore = Ecore::load()?;
+    step("ecore_wl2 and ecore loaded");
     unsafe { std::env::set_var("WGPU_GL_DIRECT_PRESENT", "1") };
     let (mut width, mut height) = (0, 0);
     let (window, display, surface) = unsafe {
-        (wl.ecore_wl2_init)();
+        step(&format!("ecore_wl2_init -> {}", (wl.ecore_wl2_init)()));
         let connection = (wl.ecore_wl2_display_connect)(null());
         if connection.is_null() {
             return Err("no Wayland display".into());
         }
         (wl.ecore_wl2_sync)();
         (wl.ecore_wl2_display_screen_size_get)(connection, &mut width, &mut height);
+        step(&format!("display connected, screen {width}x{height}"));
         let window = (wl.ecore_wl2_window_new)(connection, null_mut(), 0, 0, width, height);
         if window.is_null() {
             return Err("no window".into());
         }
-        (wl.ecore_wl2_window_alpha_set)(window, 1);
+        let video_has = ffi::window_video_has();
+        // Retail Tizen 9 (plyn docs/tizen.md, Nuvio's own window on the
+        // S95C): a translucent window shows the TV's home screen through
+        // every transparent pixel, the whole screen until the first frame.
+        // Opaque + video_has: the compositor punches the video plane through
+        // alpha-0 pixels and hides what is below. Translucent only when
+        // video_has is missing (Tizen < 6) or FLUXA_WINDOW=translucent.
+        let translucent = video_has.is_none()
+            || std::env::var("FLUXA_WINDOW").is_ok_and(|mode| mode == "translucent");
+        (wl.ecore_wl2_window_alpha_set)(window, u8::from(translucent));
         (wl.ecore_wl2_window_show)(window);
+        let surface = (wl.ecore_wl2_window_surface_get)(window);
+        let mode = match (translucent, video_has) {
+            (false, Some(video_has)) => {
+                video_has(window, 1);
+                "opaque + video_has"
+            }
+            (true, Some(_)) => "translucent (FLUXA_WINDOW)",
+            (_, None) => "translucent (no ecore_wl2_window_video_has)",
+        };
+        step(&format!("window shown, {mode}, surface {surface:?}"));
         (
             window as usize,
             (wl.ecore_wl2_display_get)(connection) as usize,
-            (wl.ecore_wl2_window_surface_get)(window) as usize,
+            surface as usize,
         )
     };
 
-    let data = unsafe { ffi::owned((app.app_get_data_path)()) }
-        .map(PathBuf::from)
-        .ok_or("no data directory")?;
-    redirect_output(&crate::lanlog::rotate(&data));
-    fluxa_host::set_logger(log_line);
-    crate::lanlog::start(&data);
-    apply_mpv_env(option_env!("FLUXA_TIZEN_ENV").unwrap_or(""), None);
     unsafe { libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr()) };
     prepare_mpv_config(&data.join("mpv"));
     let host = FluxaHost::new(1.0, Some(data.join("artwork-cache")));
@@ -82,27 +114,50 @@ fn start(app: App) -> Result<Tv, String> {
         [width as u32, height as u32],
         data.join("mpv").join("tizen-env"),
     )));
+    step("host created");
     host.start_session(data)?;
+    step("session started");
     let native = unsafe { NativeSurface::new(BACKENDS, move || target(display, surface)) };
     host.surface_created(native, width as u32, height as u32);
+    step("surface created (wgpu GLES)");
 
     let key_down = ffi::key_down_event()?;
     unsafe {
         (ecore.ecore_event_handler_add)(key_down, on_key, null());
         (ecore.ecore_timer_add)(0.004, on_tick, null());
     }
+    step("keys and frame timer on");
     Ok(Tv { app, host })
 }
 
-/// stdout and stderr (Fluxa, mpv through `log_line`, C libraries) into this
-/// session's log, which the log server serves as "Everything".
-fn redirect_output(path: &Path) {
-    if let Ok(file) = std::fs::File::create(path) {
+static BOOT_DATA: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// The log from the first instruction: stdout and stderr (Fluxa, mpv through
+/// `log_line`, C libraries) append to `<data>/fluxa.log`, which the launcher
+/// (Program.cs) started and rotated; the log server serves it.
+fn boot_log(data: &Path) {
+    let _ = std::fs::create_dir_all(data);
+    let log = data.join("fluxa.log");
+    if let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log)
+    {
         unsafe {
             libc::dup2(file.as_raw_fd(), 1);
             libc::dup2(file.as_raw_fd(), 2);
         }
     }
+    if BOOT_DATA.set(data.to_path_buf()).is_ok() {
+        fluxa_host::set_logger(log_line);
+        std::panic::set_hook(Box::new(|info| {
+            log_line(&format!(
+                "[panic] {info}\n{}",
+                std::backtrace::Backtrace::force_capture()
+            ));
+        }));
+    }
+    crate::lanlog::start(data);
 }
 
 /// Fluxa's host and mpv messages, with the seconds since the app started.
@@ -177,25 +232,32 @@ unsafe extern "C" fn on_tick(_: *mut c_void) -> u8 {
 
 unsafe extern "C" fn on_create(data: *mut c_void) -> bool {
     let app = unsafe { *data.cast::<App>() };
+    step("app create");
     match start(app) {
         Ok(tv) => {
             TV.with(|slot| *slot.borrow_mut() = Some(tv));
+            step("running");
             true
         }
         Err(error) => {
-            eprintln!("fluxa: {error}");
-            false
+            // Stay open so the log server keeps serving why (Home closes it).
+            step(&format!("FAILED: {error} (staying open for the log server)"));
+            true
         }
     }
 }
 
 unsafe extern "C" fn on_pause(_: *mut c_void) {
+    step("app pause");
     with(|tv| tv.host.media_command("pause", 0.0));
 }
 
-unsafe extern "C" fn on_resume(_: *mut c_void) {}
+unsafe extern "C" fn on_resume(_: *mut c_void) {
+    step("app resume");
+}
 
 unsafe extern "C" fn on_terminate(_: *mut c_void) {
+    step("app terminate");
     if let Some(tv) = TV.with(|slot| slot.borrow_mut().take()) {
         tv.host.surface_destroyed();
     }
@@ -205,14 +267,24 @@ unsafe extern "C" fn on_control(_: *mut c_void, _: *mut c_void) {}
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fluxa_run(count: c_int, args: *mut *mut c_char) -> c_int {
+    let directory = library_directory();
+    // <app>/bin/lib/libfluxa.so -> <app>/data, the same guess as the launcher;
+    // start() moves the log if app_get_data_path says otherwise.
+    if let Some(data) = directory
+        .as_deref()
+        .and_then(|lib| Some(lib.parent()?.parent()?.join("data")))
+    {
+        boot_log(&data);
+    }
+    step(&format!("fluxa_run, library dir {directory:?}"));
     let mut app = match App::load() {
         Ok(app) => app,
         Err(error) => {
-            eprintln!("fluxa: {error}");
+            step(&format!("FAILED: libcapi-appfw-application: {error}"));
             return 1;
         }
     };
-    if let Some(directory) = library_directory() {
+    if let Some(directory) = directory {
         fluxa_mpv::set_library_dir(directory);
     }
     let lifecycle = Lifecycle {
@@ -223,7 +295,10 @@ pub unsafe extern "C" fn fluxa_run(count: c_int, args: *mut *mut c_char) -> c_in
         control: on_control,
     };
     let main = app.ui_app_main;
-    unsafe { main(count, args, &lifecycle, std::ptr::from_mut(&mut app).cast()) }
+    step("ui_app_main");
+    let code = unsafe { main(count, args, &lifecycle, std::ptr::from_mut(&mut app).cast()) };
+    step(&format!("ui_app_main returned {code}"));
+    code
 }
 
 fn library_directory() -> Option<PathBuf> {

@@ -6,7 +6,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -16,15 +16,13 @@ const PREVIOUS: &str = "fluxa-previous.log";
 const MARKER: &str = "lanlog-off";
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
-static DATA: OnceLock<PathBuf> = OnceLock::new();
+static STARTED: AtomicBool = AtomicBool::new(false);
+// The launcher (Program.cs) moves the last session's fluxa.log to
+// fluxa-previous.log before this library loads.
+static DATA: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// The last session's log becomes the previous one; this session starts empty.
-pub fn rotate(data: &Path) -> PathBuf {
-    let current = data.join(CURRENT);
-    if current.exists() {
-        let _ = std::fs::rename(&current, data.join(PREVIOUS));
-    }
-    current
+fn data_dir() -> Option<PathBuf> {
+    DATA.lock().ok()?.clone()
 }
 
 /// From the setting (read when a video opens): applies now and is kept for
@@ -36,7 +34,7 @@ pub fn set_enabled(on: bool) {
             if on { "on" } else { "off" }
         );
     }
-    if let Some(data) = DATA.get() {
+    if let Some(data) = data_dir() {
         let marker = data.join(MARKER);
         if on {
             let _ = std::fs::remove_file(marker);
@@ -46,8 +44,14 @@ pub fn set_enabled(on: bool) {
     }
 }
 
+/// Serves `data`'s logs; a second call only moves the server to that folder.
 pub fn start(data: &Path) {
-    let _ = DATA.set(data.to_path_buf());
+    if let Ok(mut slot) = DATA.lock() {
+        *slot = Some(data.to_path_buf());
+    }
+    if STARTED.load(Ordering::Relaxed) {
+        return;
+    }
     if data.join(MARKER).exists() {
         ENABLED.store(false, Ordering::Relaxed);
         eprintln!("fluxa: log on local network is off (setting)");
@@ -60,13 +64,13 @@ pub fn start(data: &Path) {
             return;
         }
     };
+    STARTED.store(true, Ordering::Relaxed);
     eprintln!("fluxa: log server on port {PORT} (http://<TV address>:{PORT}/)");
-    let data = data.to_path_buf();
     let spawned = std::thread::Builder::new()
         .name("fluxa-lanlog".into())
         .spawn(move || {
             for stream in listener.incoming().flatten() {
-                let data = data.clone();
+                let Some(data) = data_dir() else { continue };
                 let _ = std::thread::Builder::new()
                     .name("fluxa-lanlog-req".into())
                     .spawn(move || serve(stream, &data));
