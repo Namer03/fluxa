@@ -264,6 +264,7 @@ fn run_network_commands(tv: &Tv) {
 
 unsafe extern "C" fn on_tick(_: *mut c_void) -> u8 {
     with(|tv| {
+        crate::mainthread::drain();
         run_network_commands(tv);
         tv.host.render_due();
         if tv.host.take_exit_request() {

@@ -514,6 +514,7 @@ impl TizenVideo {
 
 impl VideoBackend for TizenVideo {
     fn load(&mut self, _instance: &wgpu::Instance, device: &wgpu::Device, url: &str) {
+        crate::mainthread::drain();
         self.close();
         self.error = None;
         match Player::open(
@@ -539,11 +540,13 @@ impl VideoBackend for TizenVideo {
     }
 
     fn stop(&mut self) {
+        crate::mainthread::drain();
         self.close();
         self.error = None;
     }
 
     fn command(&mut self, command: VideoCommand) {
+        crate::mainthread::drain();
         let Some(player) = self.player.as_mut() else {
             return;
         };
@@ -571,6 +574,7 @@ impl VideoBackend for TizenVideo {
     }
 
     fn render(&mut self, device: &wgpu::Device) -> Option<wgpu::TextureView> {
+        crate::mainthread::drain();
         match self.player.as_mut()?.draw(device) {
             Ok(view) => view,
             Err(error) => {
@@ -581,6 +585,7 @@ impl VideoBackend for TizenVideo {
     }
 
     fn status(&mut self) -> VideoStatus {
+        crate::mainthread::drain();
         match self.player.as_mut() {
             Some(player) => mpv::status(
                 &mut player.client,
@@ -597,6 +602,7 @@ impl VideoBackend for TizenVideo {
     }
 
     fn tracks(&mut self) -> Vec<VideoTrack> {
+        crate::mainthread::drain();
         self.player
             .as_ref()
             .map(|player| mpv::list_tracks(&player.client))
@@ -604,10 +610,12 @@ impl VideoBackend for TizenVideo {
     }
 
     fn stats(&mut self) -> Option<PlaybackStats> {
+        crate::mainthread::drain();
         Some(mpv::stats(&self.player.as_ref()?.client))
     }
 
     fn release_start(&mut self) {
+        crate::mainthread::drain();
         if let Some(player) = self.player.as_mut() {
             player.client.release_start();
         }
