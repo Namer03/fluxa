@@ -223,6 +223,10 @@ impl Player {
     }
 
     fn draw(&mut self, device: &wgpu::Device) -> Result<Option<wgpu::TextureView>, String> {
+        for (name, value) in take_properties() {
+            let result = self.client.command(&["set", &name, &value]);
+            eprintln!("fluxa: network mpv set {name}={value}: {result:?}");
+        }
         for event in self.client.poll_events() {
             match event {
                 PlayerEvent::EndFile {
@@ -255,6 +259,23 @@ impl Player {
         self.first_frame = true;
         Ok(Some(self.texture.create_view(&Default::default())))
     }
+}
+
+static PROPERTIES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// An mpv property for the playing video, set at its next drawn frame (the
+/// LAN test command `/cmd/mpv`).
+pub fn queue_property(name: String, value: String) {
+    if let Ok(mut queue) = PROPERTIES.lock() {
+        queue.push((name, value));
+    }
+}
+
+fn take_properties() -> Vec<(String, String)> {
+    PROPERTIES
+        .lock()
+        .map(|mut queue| std::mem::take(&mut *queue))
+        .unwrap_or_default()
 }
 
 /// Every 5 s of drawing: three pixels of mpv's picture (centre, upper left

@@ -10,6 +10,7 @@
 //! - `/cmd/key?k=up|down|left|right|enter|back` presses a remote key
 //! - `/cmd/media?name=<command>[&value=<number>]` a player media command
 //! - `/cmd/action?json=<NativeAction JSON>` any host action
+//! - `/cmd/mpv?name=<property>&value=<value>` sets an mpv property (sid, aid...)
 //! - `/cmd/exit` closes the app
 //!
 //! Values are percent-encoded. Commands run on the UI thread at its next tick
@@ -131,11 +132,24 @@ fn command(path: &str, query: &str) -> Result<String, String> {
             queue(Command::Action(json));
             Ok("action queued".into())
         }
+        "/cmd/mpv" => {
+            let name = param(query, "name").unwrap_or_default();
+            let valid = !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '/');
+            if !valid {
+                return Err("mpv needs name=<property> (letters, digits, - and /)".into());
+            }
+            let value = param(query, "value").unwrap_or_default();
+            crate::video::queue_property(name.clone(), value.clone());
+            Ok(format!("mpv set {name}={value} queued"))
+        }
         "/cmd/exit" => {
             queue(Command::Exit);
             Ok("exit queued".into())
         }
-        _ => Err("commands: /cmd/play /cmd/key /cmd/media /cmd/action /cmd/exit".into()),
+        _ => Err("commands: /cmd/play /cmd/key /cmd/media /cmd/action /cmd/mpv /cmd/exit".into()),
     }
 }
 
