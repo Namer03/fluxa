@@ -46,15 +46,20 @@ pub fn load() -> Result<(), String> {
     Ok(())
 }
 
-fn lookup(gl: &Gl, name: &[u8]) -> *mut c_void {
-    let Ok(c_name) = CString::new(name) else {
-        return std::ptr::null_mut();
-    };
-    let address = unsafe { (gl.egl)(c_name.as_ptr()) };
-    if !address.is_null() {
-        return address;
+/// The GLES library's own export first: a core function is always right
+/// there. eglGetProcAddress only after it (extensions): some drivers return a
+/// non-NULL stub for names they do not implement, and mpv calls whatever it
+/// gets (KhooLy: mpv died inside ra_init_gl).
+fn lookup(gl: &Gl, name: &[u8]) -> (*mut c_void, &'static str) {
+    let exported =
+        unsafe { gl.gles.get::<*mut c_void>(name) }.map_or(std::ptr::null_mut(), |symbol| *symbol);
+    if !exported.is_null() {
+        return (exported, "lib");
     }
-    unsafe { gl.gles.get::<*mut c_void>(name) }.map_or(std::ptr::null_mut(), |symbol| *symbol)
+    let Ok(c_name) = CString::new(name) else {
+        return (std::ptr::null_mut(), "");
+    };
+    (unsafe { (gl.egl)(c_name.as_ptr()) }, "egl")
 }
 
 fn note_once(name: &[u8], line: impl FnOnce() -> String) {
@@ -71,8 +76,16 @@ pub unsafe extern "C" fn proc_address(_: *mut c_void, name: *const c_char) -> *m
     };
     REQUESTED.fetch_add(1, Ordering::Relaxed);
     let name = unsafe { CStr::from_ptr(name) }.to_bytes();
-    let address = lookup(gl, name);
+    let (address, source) = lookup(gl, name);
     if !address.is_null() {
+        // Every name once, in the order mpv asks: the last line before a
+        // crash in mpv's GL setup is the function it was loading.
+        note_once(name, || {
+            format!(
+                "fluxa-gl: {} {source} {address:?}",
+                String::from_utf8_lossy(name)
+            )
+        });
         return address;
     }
     for suffix in SUFFIXES {
@@ -81,11 +94,11 @@ pub unsafe extern "C" fn proc_address(_: *mut c_void, name: *const c_char) -> *m
         }
         let mut alt = name.to_vec();
         alt.extend_from_slice(suffix.as_bytes());
-        let address = lookup(gl, &alt);
+        let (address, source) = lookup(gl, &alt);
         if !address.is_null() {
             note_once(name, || {
                 format!(
-                    "fluxa-gl: {} -> {} (compat)",
+                    "fluxa-gl: {} -> {} {source} (compat)",
                     String::from_utf8_lossy(name),
                     String::from_utf8_lossy(&alt)
                 )

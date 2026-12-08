@@ -22,6 +22,9 @@ fn with_gl<R>(
     glcompat::log_info(&gl);
     glcompat::check_errors(&gl, "wgpu");
     let vertex_array = unsafe { gl.get_parameter_i32(glow::VERTEX_ARRAY_BINDING) };
+    // mpv starts from GL defaults too: nothing wgpu left bound (an unpack
+    // buffer turns mpv's texture uploads into buffer reads).
+    glcompat::reset_after_mpv(&gl);
     let result = f(&gl);
     glcompat::check_errors(&gl, stage);
     glcompat::reset_after_mpv(&gl);
@@ -58,7 +61,18 @@ impl Player {
         options.apply_env(env_file);
         let window = window.to_string();
         let (ahead, behind) = options.cache_bytes();
+        // mpv's own messages straight to stderr (fluxa.log) as they happen,
+        // so a crash inside mpv (render context setup, esplus) still leaves
+        // its last lines; the client log only reaches the log when polled.
+        let msg_level =
+            std::env::var("FLUXA_MPV_MSG_LEVEL").unwrap_or_else(|_| "all=v".to_owned());
         let (mut client, mut render) = MpvClientHandle::new_embedded(&[
+            ("terminal", "yes"),
+            ("input-terminal", "no"),
+            ("term-osd", "no"),
+            ("msg-color", "no"),
+            ("msg-time", "yes"),
+            ("msg-level", &msg_level),
             ("wid", &window),
             ("ao", "esplus"),
             ("hwdec", "no"),
