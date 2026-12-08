@@ -19,6 +19,11 @@ fn with_gl<R>(
 ) -> Result<R, String> {
     let hal = unsafe { device.as_hal::<Gles>() }.ok_or("not a GLES device")?;
     let gl = hal.context().lock();
+    // The context mpv gets: every setup/close, the first frames of render.
+    static RENDERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if stage != "mpv render" || RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
+        glcompat::log_context(stage);
+    }
     glcompat::log_info(&gl);
     glcompat::check_errors(&gl, "wgpu");
     let vertex_array = unsafe { gl.get_parameter_i32(glow::VERTEX_ARRAY_BINDING) };
@@ -139,7 +144,17 @@ impl Player {
                 Some(name),
                 0,
             );
-            render.create_opengl_context(proc_address)?;
+            eprintln!(
+                "fluxa-gl: overlay framebuffer {framebuffer:?} on texture {name:?} {}x{}: status 0x{:04x}",
+                size[0],
+                size[1],
+                gl.check_framebuffer_status(glow::FRAMEBUFFER)
+            );
+            glcompat::check_errors(gl, "overlay framebuffer");
+            eprintln!("fluxa-gl: mpv_render_context_create (OpenGL) start");
+            let created = render.create_opengl_context(proc_address);
+            eprintln!("fluxa-gl: mpv_render_context_create -> {created:?}");
+            created?;
             Ok::<_, String>(framebuffer)
         })??;
         client.load(url, None)?;

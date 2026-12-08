@@ -18,9 +18,18 @@ use std::sync::{Mutex, OnceLock};
 use glow::HasContext;
 
 type EglGetProcAddress = unsafe extern "C" fn(*const c_char) -> *mut c_void;
+type EglGet = unsafe extern "C" fn() -> *mut c_void;
+type EglGetSurface = unsafe extern "C" fn(i32) -> *mut c_void;
+type EglGetError = unsafe extern "C" fn() -> i32;
+type EglQueryContext = unsafe extern "C" fn(*mut c_void, *mut c_void, i32, *mut i32) -> u32;
 
 struct Gl {
     egl: EglGetProcAddress,
+    current_context: EglGet,
+    current_display: EglGet,
+    current_surface: EglGetSurface,
+    get_error: EglGetError,
+    query_context: EglQueryContext,
     gles: libloading::Library,
 }
 
@@ -29,37 +38,102 @@ static SEEN: Mutex<Option<HashSet<Vec<u8>>>> = Mutex::new(None);
 static REQUESTED: AtomicU32 = AtomicU32::new(0);
 
 const SUFFIXES: &[&str] = &["OES", "EXT", "KHR"];
+/// Vendor suffixes: a name ending in one is an extension function.
+const VENDORS: &[&str] = &[
+    "OES", "EXT", "KHR", "ARB", "ANGLE", "NV", "APPLE", "IMG", "ARM", "QCOM", "INTEL", "AMD",
+    "MESA", "OVR",
+];
+
+fn symbol<T: Copy>(library: &libloading::Library, name: &[u8]) -> Result<T, String> {
+    unsafe { library.get::<T>(name) }
+        .map(|symbol| *symbol)
+        .map_err(|e| format!("{}: {e}", String::from_utf8_lossy(name)))
+}
 
 pub fn load() -> Result<(), String> {
     if GL.get().is_some() {
         return Ok(());
     }
-    let library = unsafe { libloading::Library::new("libEGL.so.1") }.map_err(|e| e.to_string())?;
-    let egl = unsafe {
-        *library
-            .get::<EglGetProcAddress>(b"eglGetProcAddress")
-            .map_err(|e| e.to_string())?
+    let egl = unsafe { libloading::Library::new("libEGL.so.1") }.map_err(|e| e.to_string())?;
+    let mut gles = None;
+    let mut errors = Vec::new();
+    for name in ["libGLESv2.so.2", "libGLESv2.so"] {
+        match unsafe { libloading::Library::new(name) } {
+            Ok(library) => {
+                eprintln!("fluxa-gl: GLES library {name}");
+                gles = Some(library);
+                break;
+            }
+            Err(error) => errors.push(format!("{name}: {error}")),
+        }
+    }
+    let gles = gles.ok_or_else(|| format!("no GLES library ({})", errors.join("; ")))?;
+    let loaded = Gl {
+        egl: symbol(&egl, b"eglGetProcAddress")?,
+        current_context: symbol(&egl, b"eglGetCurrentContext")?,
+        current_display: symbol(&egl, b"eglGetCurrentDisplay")?,
+        current_surface: symbol(&egl, b"eglGetCurrentSurface")?,
+        get_error: symbol(&egl, b"eglGetError")?,
+        query_context: symbol(&egl, b"eglQueryContext")?,
+        gles,
     };
-    std::mem::forget(library);
-    let gles = unsafe { libloading::Library::new("libGLESv2.so.2") }.map_err(|e| e.to_string())?;
-    let _ = GL.set(Gl { egl, gles });
+    std::mem::forget(egl);
+    let _ = GL.set(loaded);
     Ok(())
 }
 
-/// The GLES library's own export first: a core function is always right
-/// there. eglGetProcAddress only after it (extensions): some drivers return a
-/// non-NULL stub for names they do not implement, and mpv calls whatever it
-/// gets (KhooLy: mpv died inside ra_init_gl).
+fn is_extension(name: &[u8]) -> bool {
+    VENDORS.iter().any(|vendor| name.ends_with(vendor.as_bytes()))
+}
+
+/// A core name only from the GLES library's own exports; an extension name
+/// from there or from eglGetProcAddress. eglGetProcAddress may return a
+/// non-NULL stub for a core function the driver does not implement (old
+/// Tizen drivers report a GLES version without exporting all of it), and mpv
+/// calls whatever it gets: KhooLy saw mpv die inside ra_init_gl. A missing
+/// core function stays NULL, which mpv checks for.
 fn lookup(gl: &Gl, name: &[u8]) -> (*mut c_void, &'static str) {
     let exported =
         unsafe { gl.gles.get::<*mut c_void>(name) }.map_or(std::ptr::null_mut(), |symbol| *symbol);
     if !exported.is_null() {
         return (exported, "lib");
     }
+    if !is_extension(name) {
+        return (std::ptr::null_mut(), "");
+    }
     let Ok(c_name) = CString::new(name) else {
         return (std::ptr::null_mut(), "");
     };
     (unsafe { (gl.egl)(c_name.as_ptr()) }, "egl")
+}
+
+/// The EGL context current on this thread (mpv runs in wgpu's): display,
+/// context, draw/read surface, client version, EGL error. Logged at each
+/// mpv GL stage's start, so a missing or wrong context shows next to the
+/// failing call.
+pub fn log_context(stage: &str) {
+    let Some(gl) = GL.get() else {
+        return;
+    };
+    const EGL_DRAW: i32 = 0x3059;
+    const EGL_READ: i32 = 0x305A;
+    const EGL_CONTEXT_CLIENT_VERSION: i32 = 0x3098;
+    unsafe {
+        let display = (gl.current_display)();
+        let context = (gl.current_context)();
+        let draw = (gl.current_surface)(EGL_DRAW);
+        let read = (gl.current_surface)(EGL_READ);
+        let mut version = 0;
+        if !context.is_null() {
+            (gl.query_context)(display, context, EGL_CONTEXT_CLIENT_VERSION, &mut version);
+        }
+        let error = (gl.get_error)();
+        eprintln!(
+            "fluxa-gl: [{stage}] thread {:?} egl display {display:?} context {context:?} \
+             draw {draw:?} read {read:?} client version {version} egl error 0x{error:04x}",
+            std::thread::current().name().unwrap_or("?"),
+        );
+    }
 }
 
 fn note_once(name: &[u8], line: impl FnOnce() -> String) {
