@@ -72,6 +72,10 @@ fn start(app: App) -> Result<Tv, String> {
     let wl = Wl2::load()?;
     let ecore = Ecore::load()?;
     step("ecore_wl2 and ecore loaded");
+    match crate::mainthread::install() {
+        Some(runner) => step(&format!("main-thread runner for mpv at 0x{runner}")),
+        None => step("no main-thread runner (mpv binds the video plane on its own thread)"),
+    }
     unsafe { std::env::set_var("WGPU_GL_DIRECT_PRESENT", "1") };
     let (mut width, mut height) = (0, 0);
     let (window, display, surface) = unsafe {

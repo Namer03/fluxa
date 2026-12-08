@@ -421,8 +421,17 @@ impl TizenOptions {
                     _ => "1",
                 },
             ),
-            // KhooLy's original: the plane is bound on mpv's thread.
-            ("MPV_ESPLUS_BIND", "mpv"),
+            // The plane is bound on the app's main thread through the runner
+            // (mainthread.rs), as Nuvio does; mpv's own thread (KhooLy's
+            // original) only without one.
+            (
+                "MPV_ESPLUS_BIND",
+                if crate::mainthread::installed() {
+                    "main"
+                } else {
+                    "mpv"
+                },
+            ),
             ("MPV_ESPLUS_SERIAL", on(self.esplus_serial)),
             ("MPV_ESPLUS_SIZECHECK", on(self.size_check)),
             (
@@ -439,7 +448,12 @@ impl TizenOptions {
         } else {
             unsafe { std::env::remove_var("MPV_RENDER_RENDERER") };
         }
-        unsafe { std::env::remove_var("MPV_ESPLUS_RUNNER") };
+        let runner = crate::mainthread::runner();
+        if crate::mainthread::installed() {
+            pairs.push(("MPV_ESPLUS_RUNNER", runner.as_str()));
+        } else {
+            unsafe { std::env::remove_var("MPV_ESPLUS_RUNNER") };
+        }
         for (key, value) in &pairs {
             unsafe { std::env::set_var(key, value) };
         }
