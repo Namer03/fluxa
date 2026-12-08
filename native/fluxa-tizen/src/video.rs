@@ -148,6 +148,14 @@ impl Player {
             // Nuvio's: a stalled debrid link gives up after 30 s, not 60.
             ("network-timeout", "30"),
         ]);
+        if !options.mpv_draws() {
+            // The TV draws the video on its plane under the window and Fluxa
+            // lays mpv's picture straight over it (passthrough): mpv's own
+            // background has to be clear, or it covers the video in black
+            // and the subtitles blend onto that black (S95C; Nuvio sets the
+            // same).
+            mpv_options.push(("background-color", "#00000000"));
+        }
         if let Some(ca) = ca.as_deref() {
             mpv_options.push(("tls-ca-file", ca));
             mpv_options.push(("tls-verify", "yes"));
