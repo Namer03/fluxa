@@ -69,6 +69,7 @@ fn start(app: App) -> Result<Tv, String> {
         .map(PathBuf::from)
         .ok_or("no data directory")?;
     redirect_stderr(&data.join("fluxa.log"));
+    apply_mpv_env(&data.join("mpv").join("tizen-env"));
     unsafe { libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr()) };
     prepare_mpv_config(&data.join("mpv"));
     let host = FluxaHost::new(1.0, Some(data.join("artwork-cache")));
@@ -93,6 +94,30 @@ fn start(app: App) -> Result<Tv, String> {
 fn redirect_stderr(path: &Path) {
     if let Ok(file) = std::fs::File::create(path) {
         unsafe { libc::dup2(file.as_raw_fd(), 2) };
+    }
+}
+
+/// mpv's Tizen switches are environment variables, read per video
+/// (MPV_ESPLUS_VIDEO=gl: mpv draws the TV decoder's frames itself instead of
+/// the hardware plane; MPV_RENDER_RENDERER=gpu: skip gpu-next). Defaults come
+/// from FLUXA_TIZEN_ENV at build time ("K=V;K=V"); `<data>/mpv/tizen-env`
+/// (one K=V per line, # comments) overrides them without a rebuild.
+fn apply_mpv_env(file: &Path) {
+    let built = option_env!("FLUXA_TIZEN_ENV").unwrap_or("");
+    let local = std::fs::read_to_string(file).unwrap_or_default();
+    let pairs = built
+        .split(';')
+        .chain(local.lines())
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(|line| line.split_once('='));
+    for (key, value) in pairs {
+        let (key, value) = (key.trim(), value.trim());
+        if key.is_empty() || key.contains('\0') || value.contains('\0') {
+            continue;
+        }
+        unsafe { std::env::set_var(key, value) };
+        eprintln!("fluxa: env {key}={value}");
     }
 }
 

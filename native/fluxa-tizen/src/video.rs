@@ -1,62 +1,33 @@
-use std::ffi::{CStr, c_char, c_void};
-use std::sync::OnceLock;
-
 use fluxa_host::mpv::{self, Chapters};
 use fluxa_host::{PlaybackStats, VideoBackend, VideoCommand, VideoStatus, VideoTrack};
 use fluxa_mpv::{MpvClientHandle, MpvRenderState, PlayerEvent};
 use glow::HasContext;
 use wgpu::hal::api::Gles;
 
-type EglGetProcAddress = unsafe extern "C" fn(*const c_char) -> *mut c_void;
+use crate::glcompat::{self, proc_address};
 
-struct Gl {
-    egl: EglGetProcAddress,
-    gles: libloading::Library,
-}
-
-static GL: OnceLock<Gl> = OnceLock::new();
-
-unsafe extern "C" fn proc_address(_: *mut c_void, name: *const c_char) -> *mut c_void {
-    let Some(gl) = GL.get() else {
-        return std::ptr::null_mut();
-    };
-    let address = unsafe { (gl.egl)(name) };
-    if !address.is_null() {
-        return address;
-    }
-    let name = unsafe { CStr::from_ptr(name) }.to_bytes();
-    unsafe { gl.gles.get::<*mut c_void>(name) }.map_or(std::ptr::null_mut(), |symbol| *symbol)
-}
-
-fn load_proc_address() -> Result<(), String> {
-    if GL.get().is_some() {
-        return Ok(());
-    }
-    let library = unsafe { libloading::Library::new("libEGL.so.1") }.map_err(|e| e.to_string())?;
-    let egl = unsafe {
-        *library
-            .get::<EglGetProcAddress>(b"eglGetProcAddress")
-            .map_err(|e| e.to_string())?
-    };
-    std::mem::forget(library);
-    let gles = unsafe { libloading::Library::new("libGLESv2.so.2") }.map_err(|e| e.to_string())?;
-    let _ = GL.set(Gl { egl, gles });
-    Ok(())
-}
-
-fn with_gl<R>(device: &wgpu::Device, f: impl FnOnce(&glow::Context) -> R) -> Result<R, String> {
+/// Runs mpv's GL work inside wgpu's GLES context. GL errors left by wgpu are
+/// logged before, mpv's after (`stage`); then the state mpv changed goes back
+/// to the defaults wgpu assumes, and wgpu's vertex array is bound again.
+fn with_gl<R>(
+    device: &wgpu::Device,
+    stage: &str,
+    f: impl FnOnce(&glow::Context) -> R,
+) -> Result<R, String> {
     let hal = unsafe { device.as_hal::<Gles>() }.ok_or("not a GLES device")?;
     let gl = hal.context().lock();
+    glcompat::log_info(&gl);
+    glcompat::check_errors(&gl, "wgpu");
     let vertex_array = unsafe { gl.get_parameter_i32(glow::VERTEX_ARRAY_BINDING) };
     let result = f(&gl);
+    glcompat::check_errors(&gl, stage);
+    glcompat::reset_after_mpv(&gl);
     unsafe {
         gl.bind_vertex_array(
             std::num::NonZeroU32::new(vertex_array as u32).map(glow::NativeVertexArray),
         );
         gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         gl.active_texture(glow::TEXTURE0);
-        gl.disable(glow::SCISSOR_TEST);
-        gl.disable(glow::BLEND);
     }
     Ok(result)
 }
@@ -78,7 +49,7 @@ impl Player {
         size: [u32; 2],
         url: &str,
     ) -> Result<Self, String> {
-        load_proc_address()?;
+        glcompat::load()?;
         let window = window.to_string();
         let (mut client, mut render) = MpvClientHandle::new_embedded(&[
             ("wid", &window),
@@ -111,7 +82,7 @@ impl Player {
             Some(wgpu::hal::gles::TextureInner::Texture { raw, .. }) => raw,
             _ => return Err("mpv overlay is not a GL texture".into()),
         };
-        let framebuffer = with_gl(device, |gl| unsafe {
+        let framebuffer = with_gl(device, "mpv render context", |gl| unsafe {
             let framebuffer = gl.create_framebuffer()?;
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
             gl.framebuffer_texture_2d(
@@ -145,7 +116,7 @@ impl Player {
             ..
         } = self;
         let _ = client.command(&["stop"]);
-        let _ = with_gl(&device, |gl| unsafe {
+        let _ = with_gl(&device, "mpv close", |gl| unsafe {
             drop(render);
             gl.delete_framebuffer(framebuffer);
         });
@@ -170,7 +141,7 @@ impl Player {
         let size = [self.texture.width() as i32, self.texture.height() as i32];
         let framebuffer = self.framebuffer.0.get();
         let render = &mut self.render;
-        let drawn = with_gl(device, |_| {
+        let drawn = with_gl(device, "mpv render", |_| {
             let drawn = render.render_opengl_frame(framebuffer, size[0], size[1]);
             if matches!(drawn, Ok(true)) {
                 render.report_swap();
