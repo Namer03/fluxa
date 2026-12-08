@@ -2,6 +2,18 @@
 //! log ("Everything") and the previous session's, to view or download. The
 //! "Log on local network" setting (Tizen page) turns it off: at once after the
 //! next video opens, and at the next start through the `lanlog-off` marker.
+//!
+//! The same server takes test commands, for driving the app from a computer
+//! (the setting turns them off too):
+//!
+//! - `/cmd/play?url=<url>[&title=<text>]` plays a stream URL (as "open file")
+//! - `/cmd/key?k=up|down|left|right|enter|back` presses a remote key
+//! - `/cmd/media?name=<command>[&value=<number>]` a player media command
+//! - `/cmd/action?json=<NativeAction JSON>` any host action
+//! - `/cmd/exit` closes the app
+//!
+//! Values are percent-encoded. Commands run on the UI thread at its next tick
+//! (`take_commands`); the log names each one, never a URL's path or query.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -20,6 +32,112 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 // The launcher (Program.cs) moves the last session's fluxa.log to
 // fluxa-previous.log before this library loads.
 static DATA: Mutex<Option<PathBuf>> = Mutex::new(None);
+static COMMANDS: Mutex<Vec<Command>> = Mutex::new(Vec::new());
+
+/// A test command from the network, run on the UI thread.
+pub enum Command {
+    /// A host action as JSON (`push_action_json`).
+    Action(String),
+    Key(String),
+    Exit,
+}
+
+/// The commands that arrived since the last call.
+pub fn take_commands() -> Vec<Command> {
+    COMMANDS
+        .lock()
+        .map(|mut queue| std::mem::take(&mut *queue))
+        .unwrap_or_default()
+}
+
+fn queue(command: Command) {
+    if let Ok(mut queue) = COMMANDS.lock() {
+        queue.push(command);
+    }
+}
+
+/// Percent-decoding for query values (`+` is a space).
+fn decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => out.push(b' '),
+            b'%' if index + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).ok();
+                match hex.and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
+                    Some(byte) => {
+                        out.push(byte);
+                        index += 2;
+                    }
+                    None => out.push(b'%'),
+                }
+            }
+            byte => out.push(byte),
+        }
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn param(query: &str, name: &str) -> Option<String> {
+    query.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        (key == name).then(|| decode(value))
+    })
+}
+
+fn host_of(url: &str) -> &str {
+    url.split("://")
+        .nth(1)
+        .and_then(|rest| rest.split(['/', '?']).next())
+        .unwrap_or("?")
+}
+
+/// `/cmd/...`: queues the command, or says what is wrong with it.
+fn command(path: &str, query: &str) -> Result<String, String> {
+    match path {
+        "/cmd/play" => {
+            let url = param(query, "url").filter(|url| url.contains("://"));
+            let url = url.ok_or("play needs url=<percent-encoded URL>")?;
+            let title = param(query, "title").unwrap_or_else(|| "Network test".into());
+            let action = serde_json::json!({"type": "openFile", "uri": url, "title": title});
+            queue(Command::Action(action.to_string()));
+            Ok(format!("play queued (host {})", host_of(&url)))
+        }
+        "/cmd/key" => {
+            let key = param(query, "k").unwrap_or_default().to_ascii_lowercase();
+            if !["up", "down", "left", "right", "enter", "back"].contains(&key.as_str()) {
+                return Err("key needs k=up|down|left|right|enter|back".into());
+            }
+            queue(Command::Key(key.clone()));
+            Ok(format!("key {key} queued"))
+        }
+        "/cmd/media" => {
+            let name = param(query, "name").filter(|name| !name.is_empty());
+            let name = name.ok_or("media needs name=<command>")?;
+            let value = param(query, "value")
+                .and_then(|value| value.parse::<f64>().ok())
+                .unwrap_or(0.0);
+            let action =
+                serde_json::json!({"type": "mediaCommand", "command": name, "value": value});
+            queue(Command::Action(action.to_string()));
+            Ok(format!("media {name} {value} queued"))
+        }
+        "/cmd/action" => {
+            let json = param(query, "json").ok_or("action needs json=<NativeAction JSON>")?;
+            serde_json::from_str::<serde_json::Value>(&json).map_err(|e| e.to_string())?;
+            queue(Command::Action(json));
+            Ok("action queued".into())
+        }
+        "/cmd/exit" => {
+            queue(Command::Exit);
+            Ok("exit queued".into())
+        }
+        _ => Err("commands: /cmd/play /cmd/key /cmd/media /cmd/action /cmd/exit".into()),
+    }
+}
 
 fn data_dir() -> Option<PathBuf> {
     DATA.lock().ok()?.clone()
@@ -119,6 +237,23 @@ fn serve(mut stream: TcpStream, data: &Path) {
         );
     }
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    if path.starts_with("/cmd/") {
+        let (status, text) = match command(path, query) {
+            Ok(text) => {
+                eprintln!("fluxa: network command {text}");
+                ("200 OK", text)
+            }
+            Err(text) => ("400 Bad Request", text),
+        };
+        return respond(
+            &mut stream,
+            status,
+            "text/plain; charset=utf-8",
+            None,
+            format!("{text}\n").as_bytes(),
+            method == "HEAD",
+        );
+    }
     let download = query
         .split('&')
         .any(|pair| pair == "download" || pair.starts_with("download="));

@@ -231,8 +231,36 @@ unsafe extern "C" fn on_key(_: *mut c_void, _: c_int, event: *mut c_void) -> u8 
     1
 }
 
+fn run_network_commands(tv: &Tv) {
+    for command in crate::lanlog::take_commands() {
+        match command {
+            crate::lanlog::Command::Action(json) => {
+                if let Err(error) = tv.host.push_action_json(&json) {
+                    log_line(&format!("network command rejected: {error}"));
+                }
+            }
+            crate::lanlog::Command::Key(name) => {
+                let key = match name.as_str() {
+                    "up" => Key::Up,
+                    "down" => Key::Down,
+                    "left" => Key::Left,
+                    "right" => Key::Right,
+                    "enter" => Key::Enter,
+                    _ => Key::Back,
+                };
+                tv.host.key_down(KeyInput::Key(key));
+            }
+            crate::lanlog::Command::Exit => {
+                log_line("network command: exit");
+                unsafe { (tv.app.ui_app_exit)() };
+            }
+        }
+    }
+}
+
 unsafe extern "C" fn on_tick(_: *mut c_void) -> u8 {
     with(|tv| {
+        run_network_commands(tv);
         tv.host.render_due();
         if tv.host.take_exit_request() {
             unsafe { (tv.app.ui_app_exit)() };
