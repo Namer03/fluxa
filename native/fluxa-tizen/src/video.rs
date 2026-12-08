@@ -129,7 +129,11 @@ impl Player {
                 if options.mpv_draws() { "no" } else { "default" },
             ),
             ("sub-font-provider", "none"),
-            ("cache-secs", "20"),
+            // As the Nuvio Tizen app: only the byte limit (Settings > Tizen >
+            // mpv memory cache) caps the read-ahead. A 20 s cap here left the
+            // S95C stalling ~2 s every ~40 s on a 1080p HEVC debrid stream:
+            // the cache emptied at once and mpv paused to refill it.
+            ("cache-secs", "36000"),
             ("demuxer-max-bytes", ahead),
             ("demuxer-max-back-bytes", behind),
             // mpv's own decoder (Hi10P, a video the TV refuses), from Nuvio's
@@ -234,12 +238,14 @@ impl Player {
             }
         }
         let size = [self.texture.width() as i32, self.texture.height() as i32];
-        let framebuffer = self.framebuffer.0.get();
+        let overlay = self.framebuffer;
+        let framebuffer = overlay.0.get();
         let render = &mut self.render;
-        let drawn = with_gl(device, "mpv render", |_| {
+        let drawn = with_gl(device, "mpv render", |gl| {
             let drawn = render.render_opengl_frame(framebuffer, size[0], size[1]);
             if matches!(drawn, Ok(true)) {
                 render.report_swap();
+                probe_pixels(gl, overlay, size);
             }
             drawn
         })??;
@@ -249,6 +255,56 @@ impl Player {
         self.first_frame = true;
         Ok(Some(self.texture.create_view(&Default::default())))
     }
+}
+
+/// Every 5 s of drawing: three pixels of mpv's picture (centre, upper left
+/// and lower right quarter) and the frame count, so the log tells a black
+/// picture from mpv apart from one Fluxa does not show.
+fn probe_pixels(gl: &glow::Context, framebuffer: glow::NativeFramebuffer, size: [i32; 2]) {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static NEXT: Mutex<Option<(Instant, u64)>> = Mutex::new(None);
+    let Ok(mut next) = NEXT.lock() else {
+        return;
+    };
+    let now = Instant::now();
+    let (due, frames) = next.get_or_insert((now, 0));
+    *frames += 1;
+    if now < *due {
+        return;
+    }
+    *due = now + Duration::from_secs(5);
+    let points = [
+        (size[0] / 2, size[1] / 2),
+        (size[0] / 4, size[1] / 4),
+        (size[0] * 3 / 4, size[1] * 3 / 4),
+    ];
+    let mut pixels = Vec::new();
+    unsafe {
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+        for (x, y) in points {
+            let mut rgba = [0u8; 4];
+            gl.read_pixels(
+                x,
+                y,
+                1,
+                1,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(&mut rgba)),
+            );
+            pixels.push(format!(
+                "({x},{y}) {:02x}{:02x}{:02x}{:02x}",
+                rgba[0], rgba[1], rgba[2], rgba[3]
+            ));
+        }
+        gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+    }
+    eprintln!(
+        "fluxa-gl: mpv picture after {} frames: {}",
+        frames,
+        pixels.join(" ")
+    );
 }
 
 /// Settings > Tizen (keys `tizen*` in the settings manifest), read when a
