@@ -99,24 +99,26 @@ internal static class Program
             }
             try
             {
-                using var client = listener.AcceptTcpClient();
-                using var stream = client.GetStream();
-                var buffer = new byte[2048];
-                var read = stream.Read(buffer, 0, buffer.Length);
-                var request = Encoding.ASCII.GetString(buffer, 0, read);
-                var target = request.Split(' ').Length > 1 ? request.Split(' ')[1] : "/";
-                var download = target.Contains("download");
-                var file = target.StartsWith("/previous") ? "fluxa-previous.log" : "fluxa.log";
-                var body = File.Exists(Path.Combine(data, file))
-                    ? File.ReadAllBytes(Path.Combine(data, file))
-                    : Encoding.UTF8.GetBytes("(no log)\n");
-                var header = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n" +
-                             $"Content-Length: {body.Length}\r\nConnection: close\r\n" +
-                             (download ? $"Content-Disposition: attachment; filename=\"{file}.txt\"\r\n" : "") +
-                             "\r\n";
-                var head = Encoding.ASCII.GetBytes(header);
-                stream.Write(head, 0, head.Length);
-                stream.Write(body, 0, body.Length);
+                using (var client = listener.AcceptTcpClient())
+                using (var stream = client.GetStream())
+                {
+                    var buffer = new byte[2048];
+                    var read = stream.Read(buffer, 0, buffer.Length);
+                    var request = Encoding.ASCII.GetString(buffer, 0, read);
+                    var target = request.Split(' ').Length > 1 ? request.Split(' ')[1] : "/";
+                    var download = target.Contains("download");
+                    var file = target.StartsWith("/previous") ? "fluxa-previous.log" : "fluxa.log";
+                    var body = File.Exists(Path.Combine(data, file))
+                        ? File.ReadAllBytes(Path.Combine(data, file))
+                        : Encoding.UTF8.GetBytes("(no log)\n");
+                    var header = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n" +
+                                 $"Content-Length: {body.Length}\r\nConnection: close\r\n" +
+                                 (download ? $"Content-Disposition: attachment; filename=\"{file}.txt\"\r\n" : "") +
+                                 "\r\n";
+                    var head = Encoding.ASCII.GetBytes(header);
+                    stream.Write(head, 0, head.Length);
+                    stream.Write(body, 0, body.Length);
+                }
             }
             catch
             {
