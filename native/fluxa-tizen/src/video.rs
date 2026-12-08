@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use fluxa_host::mpv::{self, Chapters};
 use fluxa_host::{PlaybackStats, VideoBackend, VideoCommand, VideoStatus, VideoTrack};
 use fluxa_mpv::{MpvClientHandle, MpvRenderState, PlayerEvent};
-use serde_json::Value;
 use glow::HasContext;
+use serde_json::Value;
 use wgpu::hal::api::Gles;
 
 use crate::glcompat::{self, proc_address};
@@ -64,7 +64,14 @@ impl Player {
             ("hwdec", "no"),
             // Surround: mpv's default (auto-safe); ao_esplus allows
             // multichannel itself when MPV_ESPLUS_AUDIO=surround.
-            ("audio-channels", if options.surround() { "auto-safe" } else { "stereo" }),
+            (
+                "audio-channels",
+                if options.surround() {
+                    "auto-safe"
+                } else {
+                    "stereo"
+                },
+            ),
             ("vd-queue-enable", "yes"),
             ("vd-queue-max-secs", "2"),
             ("gapless-audio", "no"),
@@ -72,7 +79,10 @@ impl Player {
             // it is ready, which needs mpv's audio, which waits for a picture
             // at or after the seek point: mpv's stand-in picture is at the
             // keyframe (Nuvio, S95C).
-            ("hr-seek", if options.mpv_draws() { "no" } else { "default" }),
+            (
+                "hr-seek",
+                if options.mpv_draws() { "no" } else { "default" },
+            ),
             ("sub-font-provider", "none"),
             ("cache-secs", "20"),
             ("demuxer-max-bytes", ahead),

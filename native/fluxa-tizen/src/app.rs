@@ -108,7 +108,10 @@ fn redirect_output(path: &Path) {
 /// Fluxa's host and mpv messages, with the seconds since the app started.
 fn log_line(message: &str) {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    let since = START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64();
+    let since = START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f64();
     eprintln!("[{since:9.3}] {message}");
 }
 

@@ -31,7 +31,10 @@ pub fn rotate(data: &Path) -> PathBuf {
 /// the next start.
 pub fn set_enabled(on: bool) {
     if ENABLED.swap(on, Ordering::Relaxed) != on {
-        eprintln!("fluxa: log on local network {}", if on { "on" } else { "off" });
+        eprintln!(
+            "fluxa: log on local network {}",
+            if on { "on" } else { "off" }
+        );
     }
     if let Some(data) = DATA.get() {
         let marker = data.join(MARKER);
@@ -92,7 +95,14 @@ fn serve(mut stream: TcpStream, data: &Path) {
     let mut parts = line.split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or("/"));
     if method != "GET" && method != "HEAD" {
-        return respond(&mut stream, "405 Method Not Allowed", "text/plain", None, b"GET only\n", false);
+        return respond(
+            &mut stream,
+            "405 Method Not Allowed",
+            "text/plain",
+            None,
+            b"GET only\n",
+            false,
+        );
     }
     if !ENABLED.load(Ordering::Relaxed) {
         return respond(
@@ -105,14 +115,32 @@ fn serve(mut stream: TcpStream, data: &Path) {
         );
     }
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    let download = query.split('&').any(|pair| pair == "download" || pair.starts_with("download="));
+    let download = query
+        .split('&')
+        .any(|pair| pair == "download" || pair.starts_with("download="));
     let file = match path {
         "/" | "/index.html" => {
-            return respond(&mut stream, "200 OK", "text/html; charset=utf-8", None, index(data).as_bytes(), method == "HEAD");
+            return respond(
+                &mut stream,
+                "200 OK",
+                "text/html; charset=utf-8",
+                None,
+                index(data).as_bytes(),
+                method == "HEAD",
+            );
         }
         "/log.txt" => CURRENT,
         "/previous.txt" => PREVIOUS,
-        _ => return respond(&mut stream, "404 Not Found", "text/plain", None, b"not found\n", method == "HEAD"),
+        _ => {
+            return respond(
+                &mut stream,
+                "404 Not Found",
+                "text/plain",
+                None,
+                b"not found\n",
+                method == "HEAD",
+            );
+        }
     };
     let mut body = Vec::new();
     match std::fs::File::open(data.join(file)) {
@@ -121,9 +149,20 @@ fn serve(mut stream: TcpStream, data: &Path) {
         }
         Err(_) => body.extend_from_slice(b"(no log for this session yet)\n"),
     }
-    let name = if file == CURRENT { "fluxa-log.txt" } else { "fluxa-previous-log.txt" };
+    let name = if file == CURRENT {
+        "fluxa-log.txt"
+    } else {
+        "fluxa-previous-log.txt"
+    };
     let disposition = download.then(|| format!("attachment; filename=\"{name}\""));
-    respond(&mut stream, "200 OK", "text/plain; charset=utf-8", disposition.as_deref(), &body, method == "HEAD");
+    respond(
+        &mut stream,
+        "200 OK",
+        "text/plain; charset=utf-8",
+        disposition.as_deref(),
+        &body,
+        method == "HEAD",
+    );
 }
 
 fn size_label(path: &Path) -> String {
