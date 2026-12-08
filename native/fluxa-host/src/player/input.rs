@@ -355,7 +355,23 @@ fn locked_key(state: &mut RendererState, input: crate::KeyInput) -> KeyOutcome {
 pub(super) fn tv_key(state: &mut RendererState, input: crate::KeyInput) -> KeyOutcome {
     use crate::KeyInput;
     use fluxa_renderer::ui::{GamepadButton, Key};
-    let on_seek = state.ui.focused() == Some(fluxa_ui::NODE_PLAYER_SEEK);
+    // The full-screen show/hide layer is not a control: a remote that lands
+    // on it could not leave it (the arrows found no neighbour inside it and
+    // OK only hid the controls), so a key there acts on the seek bar, which
+    // Up/Down leave for the buttons (Tizen S95C).
+    let on_layer = matches!(
+        state.ui.focused(),
+        None | Some(fluxa_ui::NODE_PLAYER_CONTROLS | fluxa_ui::NODE_PLAYER_HIDE_CONTROLS)
+    );
+    if on_layer
+        && state
+            .player
+            .as_ref()
+            .is_some_and(|player| player.controls_visible())
+    {
+        state.ui.set_focus(Some(fluxa_ui::NODE_PLAYER_SEEK));
+    }
+    let on_seek = on_layer || state.ui.focused() == Some(fluxa_ui::NODE_PLAYER_SEEK);
     let Some(player) = state.player.as_mut() else {
         return KeyOutcome::Focus;
     };
