@@ -49,8 +49,19 @@ fn start(app: App) -> Result<Tv, String> {
         .map(PathBuf::from)
         .ok_or("no data directory")?;
     step(&format!("data {}", data.display()));
-    if BOOT_DATA.get() != Some(&data) {
-        // Not where the launcher guessed: log there from now on.
+    if let Some(guess) = BOOT_DATA.get().filter(|guess| **guess != data) {
+        // Not where the launcher guessed: the last session there becomes the
+        // previous one, this session's lines so far move over, and the log
+        // continues there.
+        let log = data.join("fluxa.log");
+        let _ = std::fs::create_dir_all(&data);
+        if log.exists() {
+            let _ = std::fs::rename(&log, data.join("fluxa-previous.log"));
+        }
+        let _ = std::fs::copy(guess.join("fluxa.log"), &log);
+        boot_log(&data);
+        step(&format!("log moved from {}", guess.display()));
+    } else if BOOT_DATA.get().is_none() {
         boot_log(&data);
     }
     apply_mpv_env(
