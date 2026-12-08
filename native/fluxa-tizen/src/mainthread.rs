@@ -94,8 +94,30 @@ unsafe extern "C" fn wake(_: *mut c_void) {
     drain();
 }
 
+static IN_MPV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Held by the main thread while it calls into mpv (video.rs): runs the
+/// queue first, then marks the main thread as parked in mpv until dropped.
+pub struct InMpv(());
+
+impl Drop for InMpv {
+    fn drop(&mut self) {
+        IN_MPV.store(false, Ordering::SeqCst);
+    }
+}
+
+pub fn enter_mpv() -> InMpv {
+    drain();
+    IN_MPV.store(true, Ordering::SeqCst);
+    InMpv(())
+}
+
 /// 0 when `call` ran, 1 when it timed out (and will not run), -1 without
 /// Ecore's thread-safe call.
+///
+/// While the main thread is parked inside an mpv call it may be waiting for
+/// the very lock mpv holds while it asks; it is not using Ecore or Wayland
+/// then, so the call runs on the asking thread instead.
 pub unsafe extern "C" fn run(call: Call, arg: *mut c_void, timeout_ms: c_int) -> c_int {
     if thread_id() == MAIN_THREAD.load(Ordering::Relaxed) {
         unsafe { call(arg) };
@@ -115,12 +137,22 @@ pub unsafe extern "C" fn run(call: Call, arg: *mut c_void, timeout_ms: c_int) ->
         .unwrap_or_else(|e| e.into_inner())
         .push(job.clone());
     unsafe { post(wake, std::ptr::null_mut()) };
-    let state = job.state.lock().unwrap_or_else(|e| e.into_inner());
-    let timeout = Duration::from_millis(timeout_ms.max(0) as u64);
-    let (mut state, _) = job
-        .finished
-        .wait_timeout_while(state, timeout, |state| *state == PENDING)
-        .unwrap_or_else(|e| e.into_inner());
+    let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms.max(0) as u64);
+    let mut state = job.state.lock().unwrap_or_else(|e| e.into_inner());
+    while *state == PENDING && std::time::Instant::now() < deadline {
+        if IN_MPV.load(Ordering::SeqCst) {
+            unsafe { call(arg) };
+            *state = DONE;
+            eprintln!("fluxa: main thread parked in mpv; mpv's call ran on its own thread");
+            break;
+        }
+        let slice = Duration::from_millis(10);
+        state = job
+            .finished
+            .wait_timeout(state, slice)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
     if *state == PENDING {
         *state = CANCELLED;
         eprintln!("fluxa: main-thread call for mpv timed out after {timeout_ms} ms");
