@@ -95,7 +95,9 @@ impl MpvClientHandle {
                     // Only in builds with a script engine (lua/javascript/
                     // cplugins); the Tizen libmpv has none.
                     if let Err(error) = client.set_option("load-scripts", "yes") {
-                        log::warn!("set_option(load-scripts, yes) failed (mpv build without scripting?): {error}");
+                        log::warn!(
+                            "set_option(load-scripts, yes) failed (mpv build without scripting?): {error}"
+                        );
                     }
                 }
                 None => client.set_option("config", "no")?,

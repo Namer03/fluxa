@@ -83,7 +83,9 @@ pub fn load() -> Result<(), String> {
 }
 
 fn is_extension(name: &[u8]) -> bool {
-    VENDORS.iter().any(|vendor| name.ends_with(vendor.as_bytes()))
+    VENDORS
+        .iter()
+        .any(|vendor| name.ends_with(vendor.as_bytes()))
 }
 
 /// A core name only from the GLES library's own exports; an extension name

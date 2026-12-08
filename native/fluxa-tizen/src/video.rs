@@ -69,8 +69,7 @@ impl Player {
         // mpv's own messages straight to stderr (fluxa.log) as they happen,
         // so a crash inside mpv (render context setup, esplus) still leaves
         // its last lines; the client log only reaches the log when polled.
-        let msg_level =
-            std::env::var("FLUXA_MPV_MSG_LEVEL").unwrap_or_else(|_| "all=v".to_owned());
+        let msg_level = std::env::var("FLUXA_MPV_MSG_LEVEL").unwrap_or_else(|_| "all=v".to_owned());
         let (mut client, mut render) = MpvClientHandle::new_embedded(&[
             ("terminal", "yes"),
             ("input-terminal", "no"),
