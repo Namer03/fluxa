@@ -342,7 +342,7 @@ pub unsafe extern "C" fn fluxa_run(count: c_int, args: *mut *mut c_char) -> c_in
     code
 }
 
-fn library_directory() -> Option<PathBuf> {
+pub(crate) fn library_directory() -> Option<PathBuf> {
     let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
     let symbol = fluxa_run as *const c_void;
     if unsafe { libc::dladdr(symbol, &mut info) } == 0 || info.dli_fname.is_null() {

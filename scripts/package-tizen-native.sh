@@ -21,6 +21,15 @@ install -m 755 "$target/armv7-unknown-linux-gnueabi/release/libfluxa.so" "$app/n
 "$sdk/bin/arm-linux-strip" "$app/native/libfluxa.so"
 cp "$src/FluxaTv.csproj" "$src/Program.cs" "$app/"
 cp "$src/icon.png" "$app/shared/res/"
+# mpv's FFmpeg (mbedTLS) has no trust store on the TV and verifies by default:
+# every https stream fails "not correctly signed by the trusted CA" without
+# one. This machine's Mozilla bundle goes in as lib/mpv-ca.pem (video.rs).
+ca=""
+for c in /etc/ssl/certs/ca-certificates.crt /etc/ssl/cert.pem /etc/pki/tls/certs/ca-bundle.crt; do
+  [ -s "$c" ] && { ca=$c; break; }
+done
+[ -n "$ca" ] || { echo "no CA bundle on this machine for mpv-ca.pem (install ca-certificates)" >&2; exit 1; }
+cp "$ca" "$app/native/mpv-ca.pem"
 sed "s/__VERSION__/$version/" "$src/tizen-manifest.xml" > "$app/tizen-manifest.xml"
 DOTNET_CLI_TELEMETRY_OPTOUT=1 "$dotnet" build "$app/FluxaTv.csproj" -c Release -nologo -v:q
 cp "$(find "$app/bin/Release" -name '*.tpk' | head -1)" "$out"

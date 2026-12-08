@@ -9,6 +9,31 @@ use wgpu::hal::api::Gles;
 
 use crate::glcompat::{self, proc_address};
 
+/// HTTPS trust for mpv's FFmpeg (mbedTLS), which has no store of its own on
+/// the TV and verifies by default: every https stream failed "certificate is
+/// not correctly signed by the trusted CA" (S95C). The Mozilla bundle the
+/// package ships as lib/mpv-ca.pem first, then the TV's own stores.
+fn ca_file() -> Option<String> {
+    let packaged = crate::app::library_directory().map(|lib| lib.join("mpv-ca.pem"));
+    let found = packaged
+        .into_iter()
+        .chain(
+            [
+                "/opt/share/cert-svc/ca-certificate.crt",
+                "/etc/ssl/certs/ca-certificates.crt",
+                "/etc/ssl/ca-bundle.pem",
+                "/etc/pki/tls/certs/ca-bundle.crt",
+            ]
+            .map(PathBuf::from),
+        )
+        .find(|path| std::fs::File::open(path).is_ok());
+    match &found {
+        Some(path) => eprintln!("fluxa: mpv tls-ca-file {}", path.display()),
+        None => eprintln!("fluxa: no CA file for mpv, https streams will fail"),
+    }
+    found.map(|path| path.to_string_lossy().into_owned())
+}
+
 /// Runs mpv's GL work inside wgpu's GLES context. GL errors left by wgpu are
 /// logged before, mpv's after (`stage`); then the state mpv changed goes back
 /// to the defaults wgpu assumes, and wgpu's vertex array is bound again.
@@ -70,7 +95,9 @@ impl Player {
         // so a crash inside mpv (render context setup, esplus) still leaves
         // its last lines; the client log only reaches the log when polled.
         let msg_level = std::env::var("FLUXA_MPV_MSG_LEVEL").unwrap_or_else(|_| "all=v".to_owned());
-        let (mut client, mut render) = MpvClientHandle::new_embedded(&[
+        let ca = ca_file();
+        let mut mpv_options: Vec<(&str, &str)> = Vec::new();
+        mpv_options.extend_from_slice(&[
             ("terminal", "yes"),
             ("input-terminal", "no"),
             ("term-osd", "no"),
@@ -114,7 +141,12 @@ impl Player {
             ("vd-lavc-dr", "no"),
             ("vd-lavc-skiploopfilter", "nonref"),
             ("framedrop", "decoder+vo"),
-        ])?;
+        ]);
+        if let Some(ca) = ca.as_deref() {
+            mpv_options.push(("tls-ca-file", ca));
+            mpv_options.push(("tls-verify", "yes"));
+        }
+        let (mut client, mut render) = MpvClientHandle::new_embedded(&mpv_options)?;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("mpv overlay"),
             size: wgpu::Extent3d {

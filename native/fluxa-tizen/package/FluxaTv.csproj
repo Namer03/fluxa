@@ -10,5 +10,6 @@
     </PackageReference>
     <PackageReference Include="Tizen.NET.Sdk" Version="1.1.9" />
     <None Include="native/*.so" Link="lib/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="native/*.pem" Link="lib/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
