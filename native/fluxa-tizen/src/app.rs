@@ -241,7 +241,9 @@ unsafe extern "C" fn on_create(data: *mut c_void) -> bool {
         }
         Err(error) => {
             // Stay open so the log server keeps serving why (Home closes it).
-            step(&format!("FAILED: {error} (staying open for the log server)"));
+            step(&format!(
+                "FAILED: {error} (staying open for the log server)"
+            ));
             true
         }
     }

@@ -72,7 +72,11 @@ pub type VideoHas = unsafe extern "C" fn(*mut c_void, u8);
 /// library does not have it.
 pub fn window_video_has() -> Option<VideoHas> {
     let library = unsafe { Library::new("libecore_wl2.so.1") }.ok()?;
-    let symbol = unsafe { *library.get::<VideoHas>(b"ecore_wl2_window_video_has").ok()? };
+    let symbol = unsafe {
+        *library
+            .get::<VideoHas>(b"ecore_wl2_window_video_has")
+            .ok()?
+    };
     std::mem::forget(library);
     Some(symbol)
 }
