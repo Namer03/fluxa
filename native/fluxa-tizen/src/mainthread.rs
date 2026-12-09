@@ -6,16 +6,20 @@
 //!
 //! mpv calls `run(fn, arg, timeout_ms)`: on the main thread it runs at once;
 //! from another thread it is queued and waited for at most `timeout_ms`.
-//! The main thread runs the queue at every tick and before each of its own
-//! mpv calls (`drain`): mpv asks from its core thread while holding the core
-//! lock, so a main thread that went on into mpv (a property read) would wait
-//! for that lock while mpv waits for it (S95C: 3.2 s, then no picture). An
-//! Ecore thread-safe call wakes the loop when it is idle. A call that timed
-//! out is cancelled, so it never runs later with an argument its caller has
-//! already dropped.
+//! The main thread runs the queue at every tick (`drain`).
+//!
+//! mpv asks while its own threads wait for the answer, so the main thread
+//! must never block inside mpv meanwhile: a property read would wait for
+//! mpv, mpv for the main thread. On the S95C that was a 3 s timeout and no
+//! picture, and running the bind on mpv's thread instead froze the app at
+//! the first plane player (2026-12-09). So the main thread's mpv calls run
+//! on a worker thread (`off_main`) while the main thread waits for them and
+//! keeps running mpv's queued calls. A call that timed out is cancelled, so
+//! it never runs later with an argument its caller has already dropped.
 
 use std::ffi::{c_int, c_void};
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -39,6 +43,8 @@ struct Job {
 
 impl Job {
     fn run(&self) {
+        // Held during the call: a caller that gives up cannot free the
+        // argument while the call still uses it.
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if *state == PENDING {
             unsafe { (self.call)(self.arg as *mut c_void) };
@@ -50,6 +56,10 @@ impl Job {
 
 fn thread_id() -> i64 {
     unsafe { libc::syscall(libc::SYS_gettid) as i64 }
+}
+
+fn on_main_thread() -> bool {
+    thread_id() == MAIN_THREAD.load(Ordering::Relaxed)
 }
 
 /// On the main thread, before mpv starts: the runner's address for
@@ -79,9 +89,9 @@ pub fn installed() -> bool {
 }
 
 /// On the main thread: runs the calls mpv is waiting for. Called at every
-/// tick and before the main thread calls into mpv.
+/// tick and while the main thread waits for its own mpv calls.
 pub fn drain() {
-    if thread_id() != MAIN_THREAD.load(Ordering::Relaxed) {
+    if !on_main_thread() {
         return;
     }
     let jobs = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
@@ -94,32 +104,10 @@ unsafe extern "C" fn wake(_: *mut c_void) {
     drain();
 }
 
-static IN_MPV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Held by the main thread while it calls into mpv (video.rs): runs the
-/// queue first, then marks the main thread as parked in mpv until dropped.
-pub struct InMpv(());
-
-impl Drop for InMpv {
-    fn drop(&mut self) {
-        IN_MPV.store(false, Ordering::SeqCst);
-    }
-}
-
-pub fn enter_mpv() -> InMpv {
-    drain();
-    IN_MPV.store(true, Ordering::SeqCst);
-    InMpv(())
-}
-
 /// 0 when `call` ran, 1 when it timed out (and will not run), -1 without
 /// Ecore's thread-safe call.
-///
-/// While the main thread is parked inside an mpv call it may be waiting for
-/// the very lock mpv holds while it asks; it is not using Ecore or Wayland
-/// then, so the call runs on the asking thread instead.
 pub unsafe extern "C" fn run(call: Call, arg: *mut c_void, timeout_ms: c_int) -> c_int {
-    if thread_id() == MAIN_THREAD.load(Ordering::Relaxed) {
+    if on_main_thread() {
         unsafe { call(arg) };
         return 0;
     }
@@ -137,19 +125,17 @@ pub unsafe extern "C" fn run(call: Call, arg: *mut c_void, timeout_ms: c_int) ->
         .unwrap_or_else(|e| e.into_inner())
         .push(job.clone());
     unsafe { post(wake, std::ptr::null_mut()) };
-    let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms.max(0) as u64);
+    let started = std::time::Instant::now();
+    let deadline = started + Duration::from_millis(timeout_ms.max(0) as u64);
     let mut state = job.state.lock().unwrap_or_else(|e| e.into_inner());
-    while *state == PENDING && std::time::Instant::now() < deadline {
-        if IN_MPV.load(Ordering::SeqCst) {
-            unsafe { call(arg) };
-            *state = DONE;
-            eprintln!("fluxa: main thread parked in mpv; mpv's call ran on its own thread");
+    while *state == PENDING {
+        let now = std::time::Instant::now();
+        if now >= deadline {
             break;
         }
-        let slice = Duration::from_millis(10);
         state = job
             .finished
-            .wait_timeout(state, slice)
+            .wait_timeout(state, deadline - now)
             .unwrap_or_else(|e| e.into_inner())
             .0;
     }
@@ -158,5 +144,96 @@ pub unsafe extern "C" fn run(call: Call, arg: *mut c_void, timeout_ms: c_int) ->
         eprintln!("fluxa: main-thread call for mpv timed out after {timeout_ms} ms");
         return 1;
     }
+    eprintln!(
+        "fluxa: main-thread call for mpv ran after {} ms",
+        started.elapsed().as_millis()
+    );
     0
+}
+
+type Task = Box<dyn FnOnce() + Send + 'static>;
+
+/// Moves a value to the worker; sound here because `off_main` waits until
+/// the worker is done with it (mpv's client API is thread-safe).
+struct AssertSend<T>(T);
+unsafe impl<T> Send for AssertSend<T> {}
+impl<T> AssertSend<T> {
+    fn into_inner(self) -> T {
+        self.0
+    }
+}
+
+fn worker() -> &'static Mutex<Sender<Task>> {
+    static WORKER: OnceLock<Mutex<Sender<Task>>> = OnceLock::new();
+    WORKER.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel::<Task>();
+        std::thread::Builder::new()
+            .name("fluxa-mpv-calls".into())
+            .spawn(move || {
+                for task in receiver {
+                    task();
+                }
+            })
+            .expect("mpv call thread");
+        Mutex::new(sender)
+    })
+}
+
+struct Finished {
+    done: Mutex<bool>,
+    signal: Condvar,
+}
+
+/// Runs `f` (mpv client calls, no GL) on the worker thread when called on the
+/// main thread with the runner installed, running mpv's queued main-thread
+/// calls while it waits; elsewhere it runs `f` here.
+pub fn off_main<R>(f: impl FnOnce() -> R) -> R {
+    if !installed() || !on_main_thread() {
+        return f();
+    }
+    drain();
+    let mut result: Option<std::thread::Result<R>> = None;
+    let finished = Arc::new(Finished {
+        done: Mutex::new(false),
+        signal: Condvar::new(),
+    });
+    {
+        let f = AssertSend(f);
+        let out = AssertSend(&mut result as *mut Option<std::thread::Result<R>>);
+        let finished = finished.clone();
+        let task: Box<dyn FnOnce() + Send + '_> = Box::new(move || {
+            let f = f.into_inner();
+            let out = out.into_inner();
+            let value = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+            unsafe { *out = Some(value) };
+            *finished.done.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            finished.signal.notify_all();
+        });
+        // Safe: this function does not return before the task has run.
+        let task: Task = unsafe { std::mem::transmute(task) };
+        worker()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(task)
+            .expect("mpv call thread alive");
+    }
+    let mut done = finished.done.lock().unwrap_or_else(|e| e.into_inner());
+    while !*done {
+        drop(done);
+        drain();
+        done = finished.done.lock().unwrap_or_else(|e| e.into_inner());
+        if *done {
+            break;
+        }
+        done = finished
+            .signal
+            .wait_timeout(done, Duration::from_millis(2))
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
+    drop(done);
+    match result.take().expect("mpv call result") {
+        Ok(value) => value,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
 }

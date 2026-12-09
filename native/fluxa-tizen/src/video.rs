@@ -222,33 +222,38 @@ impl Player {
             device,
             ..
         } = self;
-        let _ = client.command(&["stop"]);
+        let _ = crate::mainthread::off_main(|| client.command(&["stop"]));
         let _ = with_gl(&device, "mpv close", |gl| unsafe {
             drop(render);
             gl.delete_framebuffer(framebuffer);
         });
-        drop(client);
+        crate::mainthread::off_main(move || drop(client));
     }
 
     fn draw(&mut self, device: &wgpu::Device) -> Result<Option<wgpu::TextureView>, String> {
-        for (name, value) in take_properties() {
-            let result = self.client.command(&["set", &name, &value]);
-            eprintln!("fluxa: network mpv set {name}={value}: {result:?}");
-        }
-        for event in self.client.poll_events() {
-            match event {
-                PlayerEvent::EndFile {
-                    error: Some(error), ..
-                } => {
-                    for line in self.client.recent_log_lines() {
-                        eprintln!("mpv: {line}");
-                    }
-                    return Err(error);
-                }
-                PlayerEvent::FileLoaded => self.chapters.load(&self.client),
-                _ => {}
+        let client = &mut self.client;
+        let chapters = &mut self.chapters;
+        crate::mainthread::off_main(|| {
+            for (name, value) in take_properties() {
+                let result = client.command(&["set", &name, &value]);
+                eprintln!("fluxa: network mpv set {name}={value}: {result:?}");
             }
-        }
+            for event in client.poll_events() {
+                match event {
+                    PlayerEvent::EndFile {
+                        error: Some(error), ..
+                    } => {
+                        for line in client.recent_log_lines() {
+                            eprintln!("mpv: {line}");
+                        }
+                        return Err(error);
+                    }
+                    PlayerEvent::FileLoaded => chapters.load(client),
+                    _ => {}
+                }
+            }
+            Ok(())
+        })?;
         let size = [self.texture.width() as i32, self.texture.height() as i32];
         let overlay = self.framebuffer;
         let framebuffer = overlay.0.get();
@@ -522,7 +527,7 @@ impl TizenVideo {
 
 impl VideoBackend for TizenVideo {
     fn load(&mut self, _instance: &wgpu::Instance, device: &wgpu::Device, url: &str) {
-        let _mpv = crate::mainthread::enter_mpv();
+        crate::mainthread::drain();
         self.close();
         self.error = None;
         match Player::open(
@@ -548,18 +553,17 @@ impl VideoBackend for TizenVideo {
     }
 
     fn stop(&mut self) {
-        let _mpv = crate::mainthread::enter_mpv();
+        crate::mainthread::drain();
         self.close();
         self.error = None;
     }
 
     fn command(&mut self, command: VideoCommand) {
-        let _mpv = crate::mainthread::enter_mpv();
         let Some(player) = self.player.as_mut() else {
             return;
         };
         let client = &player.client;
-        let result = match command {
+        let result = crate::mainthread::off_main(|| match command {
             VideoCommand::TogglePause => client.command(&["cycle", "pause"]),
             VideoCommand::ToggleMute => client.command(&["cycle", "mute"]),
             VideoCommand::Seek(delta) => client.command(&["seek", &delta.to_string(), "relative"]),
@@ -575,14 +579,14 @@ impl VideoBackend for TizenVideo {
             }
             VideoCommand::Fit(mode) => mpv::set_fit(client, &mode),
             VideoCommand::Shaders(_) | VideoCommand::Motion(_) => Ok(()),
-        };
+        });
         if let Err(error) = result {
             eprintln!("fluxa: mpv command failed: {error}");
         }
     }
 
     fn render(&mut self, device: &wgpu::Device) -> Option<wgpu::TextureView> {
-        let _mpv = crate::mainthread::enter_mpv();
+        crate::mainthread::drain();
         match self.player.as_mut()?.draw(device) {
             Ok(view) => view,
             Err(error) => {
@@ -593,14 +597,16 @@ impl VideoBackend for TizenVideo {
     }
 
     fn status(&mut self) -> VideoStatus {
-        let _mpv = crate::mainthread::enter_mpv();
+        let error = self.error.clone();
         match self.player.as_mut() {
-            Some(player) => mpv::status(
-                &mut player.client,
-                player.first_frame,
-                &player.chapters,
-                self.error.clone(),
-            ),
+            Some(player) => crate::mainthread::off_main(|| {
+                mpv::status(
+                    &mut player.client,
+                    player.first_frame,
+                    &player.chapters,
+                    error,
+                )
+            }),
             None => VideoStatus {
                 error: self.error.clone(),
                 volume: 100.0,
@@ -610,22 +616,20 @@ impl VideoBackend for TizenVideo {
     }
 
     fn tracks(&mut self) -> Vec<VideoTrack> {
-        let _mpv = crate::mainthread::enter_mpv();
         self.player
             .as_ref()
-            .map(|player| mpv::list_tracks(&player.client))
+            .map(|player| crate::mainthread::off_main(|| mpv::list_tracks(&player.client)))
             .unwrap_or_default()
     }
 
     fn stats(&mut self) -> Option<PlaybackStats> {
-        let _mpv = crate::mainthread::enter_mpv();
-        Some(mpv::stats(&self.player.as_ref()?.client))
+        let player = self.player.as_ref()?;
+        Some(crate::mainthread::off_main(|| mpv::stats(&player.client)))
     }
 
     fn release_start(&mut self) {
-        let _mpv = crate::mainthread::enter_mpv();
         if let Some(player) = self.player.as_mut() {
-            player.client.release_start();
+            crate::mainthread::off_main(|| player.client.release_start());
         }
     }
 
