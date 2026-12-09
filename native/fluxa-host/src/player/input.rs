@@ -305,7 +305,24 @@ pub(crate) fn key(state: &mut RendererState, input: crate::KeyInput) -> KeyOutco
         return KeyOutcome::Focus;
     }
     if tv {
-        return tv_key(state, input);
+        // Remote trace (Tizen LAN log): the key, the focus before it,
+        // whether the controls showed, and what the player did with it.
+        let before = state.ui.focused();
+        let visible = state
+            .player
+            .as_ref()
+            .is_some_and(|player| player.controls_visible());
+        let outcome = tv_key(state, input);
+        host_log(format!(
+            "player key {input:?}: focus {before:?} -> {:?}, controls {}, {}",
+            state.ui.focused(),
+            if visible { "shown" } else { "hidden" },
+            match outcome {
+                KeyOutcome::Handled => "handled by the player",
+                KeyOutcome::Focus => "left to focus navigation",
+            }
+        ));
+        return outcome;
     }
     let Some(player) = state.player.as_mut() else {
         return KeyOutcome::Focus;
