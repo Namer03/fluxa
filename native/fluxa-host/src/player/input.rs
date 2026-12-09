@@ -385,6 +385,44 @@ pub(super) fn tv_key(state: &mut RendererState, input: crate::KeyInput) -> KeyOu
         KeyInput::Key(Key::Enter) | KeyInput::Gamepad(GamepadButton::South)
     );
     let visible = player.controls_visible();
+    // The skin's seek bar is a pointer slider, not a focus node, so the
+    // arrows never found it from the button row under it (S95C): Up from
+    // that row goes to it, Down from it back to play/pause.
+    let up = matches!(
+        input,
+        KeyInput::Key(Key::Up) | KeyInput::Gamepad(GamepadButton::DPadUp)
+    );
+    let down = matches!(
+        input,
+        KeyInput::Key(Key::Down) | KeyInput::Gamepad(GamepadButton::DPadDown)
+    );
+    let below_seek = matches!(
+        state.ui.focused(),
+        Some(
+            fluxa_ui::NODE_PLAYER_TOGGLE
+                | fluxa_ui::NODE_PLAYER_REWIND
+                | fluxa_ui::NODE_PLAYER_FORWARD
+                | fluxa_ui::NODE_PLAYER_MUTE
+                | fluxa_ui::NODE_PLAYER_FULLSCREEN
+                | fluxa_ui::NODE_PLAYER_TRACKS
+                | fluxa_ui::NODE_PLAYER_SUBTITLES
+                | fluxa_ui::NODE_PLAYER_SPEED
+                | fluxa_ui::NODE_PLAYER_EPISODES
+                | fluxa_ui::NODE_PLAYER_SETTINGS
+        )
+    );
+    if visible && player.panel.is_none() {
+        if up && below_seek {
+            player.touch();
+            state.ui.set_focus(Some(fluxa_ui::NODE_PLAYER_SEEK));
+            return KeyOutcome::Handled;
+        }
+        if down && on_seek {
+            player.touch();
+            state.ui.set_focus(Some(fluxa_ui::NODE_PLAYER_TOGGLE));
+            return KeyOutcome::Handled;
+        }
+    }
     if ok && !visible {
         if let Some(node) = player.overlay.card_node() {
             activate(state, node);
