@@ -206,6 +206,9 @@ pub(crate) fn detail_node(node: u64) -> Option<u64> {
         return Some(match op.as_str() {
             "close" => NODE_PLAYER_CLOSE,
             "toggle" => NODE_PLAYER_TOGGLE,
+            // The seek bar: a focus target for the remote (TV); the
+            // pointer still seeks through the slider's drag.
+            "seek" => NODE_PLAYER_SEEK,
             "mute" => NODE_PLAYER_MUTE,
             "fullscreen" => NODE_PLAYER_FULLSCREEN,
             "previous" => NODE_PLAYER_PREVIOUS,

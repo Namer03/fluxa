@@ -310,6 +310,12 @@
                 "drag": "seek",
                 "max": "{player.duration}"
               },
+              "action": {
+                "name": "player",
+                "args": {
+                  "op": "seek"
+                }
+              },
               "children": [
                 {
                   "type": "column",

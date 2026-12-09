@@ -15,7 +15,9 @@ pub(crate) fn focus_ring(
         context.data_mut(|data| data.remove::<RingState>(state_id));
         return;
     };
-    if viewport.is_compact() || is_text_node(node) || (in_player && node == NODE_PLAYER_SEEK) {
+    // The seek bar shows its ring on a TV, where the remote reaches it.
+    let seek_hidden = in_player && node == NODE_PLAYER_SEEK && !viewport.is_tv();
+    if viewport.is_compact() || is_text_node(node) || seek_hidden {
         context.data_mut(|data| data.remove::<RingState>(state_id));
         return;
     }
